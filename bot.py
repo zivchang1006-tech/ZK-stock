@@ -11,6 +11,10 @@ HEADERS = {
     "Accept": "application/json, text/plain, */*",
 }
 
+TWSE_HOST = "https://" + "www.twse.com.tw"
+TAIFEX_HOST = "https://" + "://taifex.com.tw"
+YAHOO_HOST = "https://" + "://yahoo.com"
+
 
 def clean_num(val) -> float:
     if val is None:
@@ -31,7 +35,7 @@ def request_json(url: str, params: dict = None):
 
 
 def get_twse_index_and_volume() -> tuple[str, float, float]:
-    url = "https://twse.com.tw"
+    url = TWSE_HOST + "/rwd/zh/afterTrading/FMTQIK"
     data = request_json(url, {"response": "json"})
     rows = data.get("data") or []
     if not rows:
@@ -46,7 +50,7 @@ def get_twse_index_and_volume() -> tuple[str, float, float]:
 
 def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, float]:
     ymd = trading_date.replace("-", "")
-    url = "https://twse.com.tw"
+    url = TWSE_HOST + "/rwd/zh/fund/BFI82U"
     data = request_json(url, {"response": "json", "dayDate": ymd, "type": "day"})
     rows = data.get("data") or []
     if not rows:
@@ -67,7 +71,7 @@ def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, flo
 
 def get_twse_margin(trading_date: str) -> float:
     ymd = trading_date.replace("-", "")
-    url = "https://twse.com.tw"
+    url = TWSE_HOST + "/rwd/zh/marginTrading/MI_MARGN"
     data = request_json(url, {"response": "json", "date": ymd, "selectType": "MS"})
     tables = data.get("tables") or []
     for tbl in tables:
@@ -78,7 +82,7 @@ def get_twse_margin(trading_date: str) -> float:
 
 
 def get_usd_twd() -> float:
-    url = "https://yahoo.com"
+    url = YAHOO_HOST + "/v8/finance/chart/TWD=X"
     payload = request_json(url, {"range": "5d", "interval": "1d"})
     meta = payload["chart"]["result"][0]["meta"]
     price = meta.get("regularMarketPrice") or meta.get("previousClose")
@@ -88,7 +92,7 @@ def get_usd_twd() -> float:
 
 
 def get_taifex_futures_positions() -> tuple[int, float, float]:
-    url = "https://taifex.com.tw"
+    url = TAIFEX_HOST + "/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
@@ -109,7 +113,7 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         elif "微型臺指" in name or name == "TMF":
             tmf_inst_net += net_oi
 
-    daily_url = "https://taifex.com.tw"
+    daily_url = TAIFEX_HOST + "/v1/DailyMarketReportFut"
     daily_rows = request_json(daily_url)
     mtx_total_oi = tmf_total_oi = 0
     for r in daily_rows:
@@ -128,7 +132,7 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
 
 
 def get_taifex_top_traders() -> tuple[int, int]:
-    url = "https://taifex.com.tw"
+    url = TAIFEX_HOST + "/v1/LargeTradersOpenInterestPositionForFutures"
     rows = request_json(url)
     top5 = top10 = 0
     for r in rows:
@@ -146,7 +150,7 @@ def get_taifex_top_traders() -> tuple[int, int]:
 
 
 def get_taifex_pc_ratio() -> float:
-    url = "https://taifex.com.tw"
+    url = TAIFEX_HOST + "/v1/PutCallRatio"
     rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX PutCallRatio 回傳為空")
@@ -156,7 +160,7 @@ def get_taifex_pc_ratio() -> float:
 
 
 def get_taifex_foreign_options_value() -> float:
-    url = "https://taifex.com.tw"
+    url = TAIFEX_HOST + "/v1/MarketDataOfMajorInstitutionalTradersDetailsOfOptionsContractsBytheDate"
     rows = request_json(url)
     total_thousand = 0.0
     for r in rows:
@@ -169,7 +173,7 @@ def get_taifex_foreign_options_value() -> float:
 
 
 def get_tsm_adr() -> tuple[float, float]:
-    url = "https://yahoo.com"
+    url = YAHOO_HOST + "/v8/finance/chart/TSM"
     payload = request_json(url, {"range": "5d", "interval": "1d"})
     result = payload["chart"]["result"][0]
     meta = result.get("meta", {})
