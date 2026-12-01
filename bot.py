@@ -165,87 +165,50 @@ def get_taifex_top_traders() -> tuple[int, int]:
     return top5, top10
 
 
-def get_taifex_pc_ratio() -> float:
-    url = f"{TAIFEX_OPENAPI_HOST}/v1/PutCallRatio"
+def get_taifex_futures_positions() -> tuple[int, float, float]:
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     rows = request_json(url)
     if not rows:
-        raise ValueError("TAIFEX PutCallRatio 回傳為空")
-    latest = rows[-1]
-    val = latest.get("PutCallOpenInterestRatio") or latest.get("買賣權未平倉量比率%") or latest.get("Put/Call Ratio")
-    return round(clean_num(val), 2)
-
-
-def get_taifex_foreign_options_value() -> float:
-    url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfOptionsContractsBytheDate"
-    rows = request_json(url)
-    total_thousand = 0.0
-    for r in rows:
-        name = str(r.get("ContractCode") or r.get("商品名稱") or "")
-        identity = str(r.get("Identity") or r.get("身分別") or "")
-        if ("臺指選擇權" in name or name == "TXO") and "外資" in identity:
-            net_val = clean_num(r.get("OpenInterestNetContractValue") or r.get("多空淨額未平倉契約金額"))
-            total_thousand += net_val
-    return round(total_thousand / 10, 1)
-
-
-def get_tsm_adr() -> tuple[float, float]:
-    url = f"{YAHOO_CHART_HOST}/v8/finance/chart/TSM"
-    payload = request_json(url, {"range": "5d", "interval": "1d"})
-    result = payload["chart"]["result"][0]
-    meta = result.get("meta", {})
-    price = meta.get("regularMarketPrice")
-    previous = meta.get("chartPreviousClose") or meta.get("previousClose")
-    if price is None or previous is None:
-        closes = [v for v in result["indicators"]["quote"][0]["close"] if v is not None]
-        price, previous = closes[-1], closes[-2]
-    return round(float(price), 2), round(float(price) - float(previous), 2)
-
-
-def load_history() -> list[dict]:
-    if not DATA_FILE.exists():
-        return []
-    with DATA_FILE.open("r", encoding="utf-8") as f:
-        data = json.load(f)
-    return data if isinstance(data, list) else []
-
-
-def save_history(history: list[dict]) -> None:
-    temp_file = DATA_FILE.with_suffix(".json.tmp")
-    with temp_file.open("w", encoding="utf-8") as f:
-        json.dump(history, f, ensure_ascii=False, indent=2)
-    temp_file.replace(DATA_FILE)
-
-
-def get_stock_data() -> None:
-    now_tw = datetime.now(TW_TZ)
-    print(f"開始更新台股盤後資料：{now_tw:%Y-%m-%d %H:%M:%S} (台灣時間)")
-
-    trading_date, index_value, volume = get_twse_index_and_volume()
-    print(f"1. 大盤量價：{trading_date}, 指數={index_value}, 量={volume}億")
-
-    foreign = trust = dealer = 0.0
-    try:
-        foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
-        print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
-    except Exception as exc:
-        print(f"⚠️ 2. 三大法人抓取值略過：{exc}")
-
-    margin = 0.0
-    try:
-        margin = get_twse_margin(trading_date)
-        print(f"3. 融資餘額：{margin}億")
-    except Exception as exc:
-        print(f"⚠️ 3. 融資餘額抓取值略過：{exc}")
-
-    usd = 0.0
-    try:
-        usd = get_usd_twd()
-        print(f"4. 美元台幣：{usd}")
-    except Exception as exc:
-        print(f"⚠️ 4. 美元台幣抓取值略過：{exc}")
+        raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
     f_oi = 0
-    mtx_retail = tmf_retail = 0.0
+    matched = False
+
+    for r in rows:
+        # 相容期交所 OpenAPI 常見中英文欄位名稱
+        code = str(
+            r.get("ContractCode")
+            or r.get("Contract")
+            or r.get("契約名稱")
+            or r.get("商品名稱")
+            or ""
+        ).strip()
+        identity = str(
+            r.get("Identity")
+            or r.get("Item")
+            or r.get("身分別")
+            or ""
+        ).strip()
+        net_raw = (
+            r.get("OpenInterestNetLot")
+            or r.get("OpenInterestNetVolume")
+            or r.get("多空淨額未平倉口數")
+            or r.get("多空淨額口數")
+        )
+
+        # 篩選「臺股期貨 / 台股期貨 / TX」且身分別為「外資」
+        if (code in ("TX", "臺股期貨", "台股期貨") or "臺股期貨" in code) and "外資" in identity:
+            f_oi = int(clean_num(net_raw))
+            matched = True
+            print(f"DEBUG 外資台指期命中列: code={code}, identity={identity}, net_raw={net_raw} -> {f_oi}")
+            break
+
+    if not matched:
+        print("⚠️ 未匹配到外資台指期，第一筆資料 keys:", list(rows[0].keys()))
+        print("⚠️ 第一筆範例:", rows[0])
+
+    # Stage 1 先專注外資期未平倉，小台/微台留待 Stage 2 處理
+    return f_oi, 0.0, 0.0
     try:
         f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions()
         print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
