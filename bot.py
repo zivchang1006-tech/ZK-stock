@@ -7,13 +7,17 @@ import requests
 
 TW_TZ = timezone(timedelta(hours=8))
 DATA_FILE = Path("data.json")
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+
+SESSION = requests.Session()
+SESSION.headers.update({
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
-}
+    "Connection": "keep-alive",
+})
 
 TWSE_HOST = "https://www.twse.com.tw"
+TWSE_OPENAPI_HOST = "https://openapi.twse.com.tw"
 TAIFEX_OPENAPI_HOST = "https://openapi.taifex.com.tw"
 YAHOO_CHART_HOST = "https://query1.finance.yahoo.com"
 
@@ -30,9 +34,9 @@ def clean_num(val) -> float:
         return 0.0
 
 
-def request_json(url: str, params: dict = None, retries: int = 3, delay: float = 2.0):
+def request_json(url: str, params: dict = None, retries: int = 4, delay: float = 3.0):
     last_err = None
-    custom_headers = dict(HEADERS)
+    custom_headers = {}
     if "twse.com.tw" in url:
         custom_headers["Referer"] = "https://www.twse.com.tw/"
     elif "taifex.com.tw" in url:
@@ -40,34 +44,60 @@ def request_json(url: str, params: dict = None, retries: int = 3, delay: float =
 
     for attempt in range(1, retries + 1):
         try:
-            resp = requests.get(url, params=params, headers=custom_headers, timeout=25)
+            resp = SESSION.get(url, params=params, headers=custom_headers, timeout=30)
             resp.raise_for_status()
             return resp.json()
         except Exception as exc:
             last_err = exc
+            print(f"⚠️ 第 {attempt}/{retries} 次連線失敗 ({url}): {exc}")
             if attempt < retries:
                 time.sleep(delay * attempt)
     raise last_err
 
 
+def roc_to_iso(roc_str: str) -> str:
+    s = str(roc_str).strip()
+    if "/" in s:
+        parts = s.split("/")
+        return f"{int(parts[0]) + 1911}-{int(parts[1]):02d}-{int(parts[2]):02d}"
+    if len(s) == 7 and s.isdigit():
+        return f"{int(s[:3]) + 1911}-{s[3:5]}-{s[5:7]}"
+    if len(s) == 8 and s.isdigit():
+        return f"{s[:4]}-{s[4:6]}-{s[6:8]}"
+    return s
+
+
 def get_twse_index_and_volume() -> tuple[str, float, float]:
-    url = f"{TWSE_HOST}/rwd/zh/afterTrading/FMTQIK"
-    data = request_json(url, {"response": "json"})
-    rows = data.get("data") or []
+    # 線路 1：證交所 RWD 網頁介面
+    try:
+        url = f"{TWSE_HOST}/rwd/zh/afterTrading/FMTQIK"
+        data = request_json(url, {"response": "json"}, retries=2, delay=2.0)
+        rows = data.get("data") or []
+        if rows:
+            latest = rows[-1]
+            trading_date = roc_to_iso(latest[0])
+            volume = round(clean_num(latest[2]) / 100_000_000, 1)
+            index_value = round(clean_num(latest[4]), 2)
+            return trading_date, index_value, volume
+    except Exception as exc:
+        print(f"⚠️ 證交所主站連線受阻，切換至 OpenAPI 備援線路: {exc}")
+
+    # 線路 2：證交所 OpenAPI 備援介面
+    openapi_url = f"{TWSE_OPENAPI_HOST}/v1/exchangeReport/FMTQIK"
+    rows = request_json(openapi_url, retries=3, delay=3.0)
     if not rows:
-        raise ValueError("TWSE FMTQIK 大盤成交資訊回傳為空")
+        raise ValueError("TWSE FMTQIK 主站與 OpenAPI 皆無回傳資料")
     latest = rows[-1]
-    roc_parts = latest[0].strip().split("/")
-    trading_date = f"{int(roc_parts[0]) + 1911}-{int(roc_parts[1]):02d}-{int(roc_parts[2]):02d}"
-    volume = round(clean_num(latest[2]) / 100_000_000, 1)
-    index_value = round(clean_num(latest[4]), 2)
+    trading_date = roc_to_iso(latest.get("Date") or latest.get("日期") or "")
+    volume = round(clean_num(latest.get("TradeValue") or latest.get("成交金額")) / 100_000_000, 1)
+    index_value = round(clean_num(latest.get("TAIEX") or latest.get("發行量加權股價指數")), 2)
     return trading_date, index_value, volume
 
 
 def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, float]:
     ymd = trading_date.replace("-", "")
     url = f"{TWSE_HOST}/rwd/zh/fund/BFI82U"
-    data = request_json(url, {"response": "json", "dayDate": ymd, "type": "day"})
+    data = request_json(url, {"response": "json", "dayDate": ymd, "type": "day"}, retries=3, delay=2.5)
     rows = data.get("data") or []
     if not rows:
         raise ValueError(f"TWSE BFI82U ({trading_date}) 三大法人資料尚未公布或為空")
@@ -88,7 +118,7 @@ def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, flo
 def get_twse_margin(trading_date: str) -> float:
     ymd = trading_date.replace("-", "")
     url = f"{TWSE_HOST}/rwd/zh/marginTrading/MI_MARGN"
-    data = request_json(url, {"response": "json", "date": ymd, "selectType": "MS"})
+    data = request_json(url, {"response": "json", "date": ymd, "selectType": "MS"}, retries=3, delay=2.5)
     tables = data.get("tables") or []
     for tbl in tables:
         for r in tbl.get("data") or []:
@@ -169,9 +199,6 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
             tmf_total_oi += oi_val
 
     print(f"🔍 散戶比除錯: mtx_inst_net={mtx_inst_net}, mtx_total_oi={mtx_total_oi} | tmf_inst_net={tmf_inst_net}, tmf_total_oi={tmf_total_oi}")
-    if mtx_total_oi == 0 or tmf_total_oi == 0:
-        print("🔍 DailyMarketReportFut 範例列:", daily_rows[0] if daily_rows else None)
-
     mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else 0.0
     tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else 0.0
     return f_oi, mtx_retail, tmf_retail
@@ -183,7 +210,6 @@ def get_taifex_pc_ratio() -> float:
     if not rows:
         raise ValueError("TAIFEX PutCallRatio 回傳為空")
 
-    # 依日期欄位排序，確保取到最新交易日（避免 rows[-1] 排序不固定）
     sorted_rows = sorted(
         rows,
         key=lambda x: str(x.get("Date") or x.get("日期") or x.get("交易日期") or ""),
