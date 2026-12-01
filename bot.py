@@ -1,5 +1,6 @@
 import json
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import requests
@@ -9,11 +10,12 @@ DATA_FILE = Path("data.json")
 HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7",
 }
 
-TWSE_HOST = "https://" + "www.twse.com.tw"
-TAIFEX_HOST = "https://" + "://taifex.com.tw"
-YAHOO_HOST = "https://" + "://yahoo.com"
+TWSE_HOST = "https://www.twse.com.tw"
+TAIFEX_OPENAPI_HOST = "https://openapi.taifex.com.tw"
+YAHOO_CHART_HOST = "https://query1.finance.yahoo.com"
 
 
 def clean_num(val) -> float:
@@ -28,14 +30,28 @@ def clean_num(val) -> float:
         return 0.0
 
 
-def request_json(url: str, params: dict = None):
-    resp = requests.get(url, params=params, headers=HEADERS, timeout=25)
-    resp.raise_for_status()
-    return resp.json()
+def request_json(url: str, params: dict = None, retries: int = 3, delay: float = 2.0):
+    last_err = None
+    custom_headers = dict(HEADERS)
+    if "twse.com.tw" in url:
+        custom_headers["Referer"] = "https://www.twse.com.tw/"
+    elif "taifex.com.tw" in url:
+        custom_headers["Referer"] = "https://www.taifex.com.tw/"
+
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.get(url, params=params, headers=custom_headers, timeout=25)
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(delay * attempt)
+    raise last_err
 
 
 def get_twse_index_and_volume() -> tuple[str, float, float]:
-    url = TWSE_HOST + "/rwd/zh/afterTrading/FMTQIK"
+    url = f"{TWSE_HOST}/rwd/zh/afterTrading/FMTQIK"
     data = request_json(url, {"response": "json"})
     rows = data.get("data") or []
     if not rows:
@@ -50,7 +66,7 @@ def get_twse_index_and_volume() -> tuple[str, float, float]:
 
 def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, float]:
     ymd = trading_date.replace("-", "")
-    url = TWSE_HOST + "/rwd/zh/fund/BFI82U"
+    url = f"{TWSE_HOST}/rwd/zh/fund/BFI82U"
     data = request_json(url, {"response": "json", "dayDate": ymd, "type": "day"})
     rows = data.get("data") or []
     if not rows:
@@ -58,9 +74,9 @@ def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, flo
 
     foreign = trust = dealer = 0.0
     for r in rows:
-        name = r[0].strip()
+        name = str(r[0]).strip()
         diff_yi = clean_num(r[3]) / 100_000_000
-        if "外資及陸資(不含外資自營商)" in name or "外資自營商" in name:
+        if "外資" in name:
             foreign += diff_yi
         elif "投信" in name:
             trust += diff_yi
@@ -71,7 +87,7 @@ def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, flo
 
 def get_twse_margin(trading_date: str) -> float:
     ymd = trading_date.replace("-", "")
-    url = TWSE_HOST + "/rwd/zh/marginTrading/MI_MARGN"
+    url = f"{TWSE_HOST}/rwd/zh/marginTrading/MI_MARGN"
     data = request_json(url, {"response": "json", "date": ymd, "selectType": "MS"})
     tables = data.get("tables") or []
     for tbl in tables:
@@ -82,7 +98,7 @@ def get_twse_margin(trading_date: str) -> float:
 
 
 def get_usd_twd() -> float:
-    url = YAHOO_HOST + "/v8/finance/chart/TWD=X"
+    url = f"{YAHOO_CHART_HOST}/v8/finance/chart/TWD=X"
     payload = request_json(url, {"range": "5d", "interval": "1d"})
     meta = payload["chart"]["result"][0]["meta"]
     price = meta.get("regularMarketPrice") or meta.get("previousClose")
@@ -92,7 +108,7 @@ def get_usd_twd() -> float:
 
 
 def get_taifex_futures_positions() -> tuple[int, float, float]:
-    url = TAIFEX_HOST + "/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
@@ -113,7 +129,7 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         elif "微型臺指" in name or name == "TMF":
             tmf_inst_net += net_oi
 
-    daily_url = TAIFEX_HOST + "/v1/DailyMarketReportFut"
+    daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_rows = request_json(daily_url)
     mtx_total_oi = tmf_total_oi = 0
     for r in daily_rows:
@@ -132,7 +148,7 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
 
 
 def get_taifex_top_traders() -> tuple[int, int]:
-    url = TAIFEX_HOST + "/v1/LargeTradersOpenInterestPositionForFutures"
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/LargeTradersOpenInterestPositionForFutures"
     rows = request_json(url)
     top5 = top10 = 0
     for r in rows:
@@ -150,7 +166,7 @@ def get_taifex_top_traders() -> tuple[int, int]:
 
 
 def get_taifex_pc_ratio() -> float:
-    url = TAIFEX_HOST + "/v1/PutCallRatio"
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/PutCallRatio"
     rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX PutCallRatio 回傳為空")
@@ -160,7 +176,7 @@ def get_taifex_pc_ratio() -> float:
 
 
 def get_taifex_foreign_options_value() -> float:
-    url = TAIFEX_HOST + "/v1/MarketDataOfMajorInstitutionalTradersDetailsOfOptionsContractsBytheDate"
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfOptionsContractsBytheDate"
     rows = request_json(url)
     total_thousand = 0.0
     for r in rows:
@@ -173,7 +189,7 @@ def get_taifex_foreign_options_value() -> float:
 
 
 def get_tsm_adr() -> tuple[float, float]:
-    url = YAHOO_HOST + "/v8/finance/chart/TSM"
+    url = f"{YAHOO_CHART_HOST}/v8/finance/chart/TSM"
     payload = request_json(url, {"range": "5d", "interval": "1d"})
     result = payload["chart"]["result"][0]
     meta = result.get("meta", {})
@@ -207,29 +223,62 @@ def get_stock_data() -> None:
     trading_date, index_value, volume = get_twse_index_and_volume()
     print(f"1. 大盤量價：{trading_date}, 指數={index_value}, 量={volume}億")
 
-    foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
-    print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
+    foreign = trust = dealer = 0.0
+    try:
+        foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
+        print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
+    except Exception as exc:
+        print(f"⚠️ 2. 三大法人抓取值略過：{exc}")
 
-    margin = get_twse_margin(trading_date)
-    print(f"3. 融資餘額：{margin}億")
+    margin = 0.0
+    try:
+        margin = get_twse_margin(trading_date)
+        print(f"3. 融資餘額：{margin}億")
+    except Exception as exc:
+        print(f"⚠️ 3. 融資餘額抓取值略過：{exc}")
 
-    usd = get_usd_twd()
-    print(f"4. 美元台幣：{usd}")
+    usd = 0.0
+    try:
+        usd = get_usd_twd()
+        print(f"4. 美元台幣：{usd}")
+    except Exception as exc:
+        print(f"⚠️ 4. 美元台幣抓取值略過：{exc}")
 
-    f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions()
-    print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
+    f_oi = 0
+    mtx_retail = tmf_retail = 0.0
+    try:
+        f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions()
+        print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
+    except Exception as exc:
+        print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
 
-    top5, top10 = get_taifex_top_traders()
-    print(f"6. 五大/十大：{top5} / {top10}")
+    top5 = top10 = 0
+    try:
+        top5, top10 = get_taifex_top_traders()
+        print(f"6. 五大/十大：{top5} / {top10}")
+    except Exception as exc:
+        print(f"⚠️ 6. 五大/十大抓取值略過：{exc}")
 
-    pc_ratio = get_taifex_pc_ratio()
-    print(f"7. P/C比：{pc_ratio}%")
+    pc_ratio = 0.0
+    try:
+        pc_ratio = get_taifex_pc_ratio()
+        print(f"7. P/C比：{pc_ratio}%")
+    except Exception as exc:
+        print(f"⚠️ 7. P/C比抓取值略過：{exc}")
 
-    f_opt = get_taifex_foreign_options_value()
-    print(f"8. 外資選擇權：{f_opt}萬")
+    f_opt = 0.0
+    try:
+        f_opt = get_taifex_foreign_options_value()
+        print(f"8. 外資選擇權：{f_opt}萬")
+    except Exception as exc:
+        print(f"⚠️ 8. 外資選擇權抓取值略過：{exc}")
 
-    tsm_adr, tsm_chg = get_tsm_adr()
-    print(f"9. 台積電ADR：{tsm_adr} ({tsm_chg})")
+    tsm_adr = tsm_chg = 0.0
+    try:
+        tsm_adr, tsm_chg = get_tsm_adr()
+        print(f"9. 台積電ADR：{tsm_adr} ({tsm_chg})")
+    except Exception as exc:
+        print(f"⚠️ 9. 台積電ADR抓取值略過：{exc}")
 
     record = {
         "date": trading_date,
@@ -253,7 +302,7 @@ def get_stock_data() -> None:
     }
 
     history = load_history()
-    history = [item for item in history if item.get("date") not in (trading_date, "2026-11-25")]
+    history = [item for item in history if item.get("date") != trading_date]
     history.insert(0, record)
     save_history(history)
     print(f"✅ 更新完成：{trading_date}；共累積 {len(history)} 筆歷史紀錄")
