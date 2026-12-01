@@ -209,47 +209,62 @@ def get_taifex_top_traders() -> tuple[int, int]:
     if not rows:
         raise ValueError("TAIFEX 大額交易人 OpenAPI 回傳為空")
 
-    print("🔍 大額交易人第一筆:", rows[0])
+    # 印出第一筆完整結構，方便確認期交所回傳的實際欄位名稱
+    print("🔍 大額交易人 API 第1筆原始資料:", rows[0])
 
-    tx_rows = [
-        r for r in rows
-        if ("TX" in str(r) or "臺股期貨" in str(r) or "台股期貨" in str(r))
-        and "小型" not in str(r) and "微型" not in str(r) and "MTX" not in str(r) and "TMF" not in str(r)
-    ]
+    # 篩選出臺股期貨 (TX) 的所有列
+    tx_rows = []
+    for r in rows:
+        code = str(r.get("ContractCode") or r.get("Contract") or r.get("契約名稱") or r.get("商品名稱") or r).strip()
+        if ("TX" in code or "臺股期貨" in code or "台股期貨" in code) and (
+            "小型" not in code and "微型" not in code and "MTX" not in code and "TMF" not in code
+        ):
+            tx_rows.append(r)
+
+    print(f"🔍 找到 {len(tx_rows)} 筆臺股期貨大額交易人資料:")
+    for idx, tr in enumerate(tx_rows):
+        print(f"   [{idx}] {tr}")
 
     if not tx_rows:
-        print("⚠️ 找不到 TX 列，改取第一筆測試:", rows[0])
-        tx_rows = [rows[0]]
-    else:
-        print("🔍 TX 相關列數:", len(tx_rows), "第一筆 TX 列:", tx_rows[0])
+        return 0, 0
 
+    # 優先找一般交易人(TraderType == 0 或不含特定)且為近月(非 999999/全部)的列
+    chosen = None
     for r in tx_rows:
-        b5 = s5 = b10 = s10 = 0.0
-        for k, v in r.items():
-            ks = str(k)
-            has_5 = ("5" in ks or "五" in ks) and ("10" not in ks and "十" not in ks)
-            has_10 = ("10" in ks or "十" in ks)
-            is_buy = any(w in ks for w in ["買", "Buy", "Long", "多"])
-            is_sell = any(w in ks for w in ["賣", "Sell", "Short", "空"])
+        ttype = str(r.get("TraderType") or r.get("交易人類別") or "")
+        month = str(r.get("DeliveryMonth") or r.get("ContractMonth") or r.get("到期月份(週別)") or "")
+        if "1" not in ttype and "特定" not in ttype and month not in ("999999", "全部", "All", ""):
+            chosen = r
+            break
 
-            if has_5 and is_buy and b5 == 0.0:
-                b5 = clean_num(v)
-            elif has_5 and is_sell and s5 == 0.0:
-                s5 = clean_num(v)
-            elif has_10 and is_buy and b10 == 0.0:
-                b10 = clean_num(v)
-            elif has_10 and is_sell and s10 == 0.0:
-                s10 = clean_num(v)
+    if chosen is None:
+        chosen = tx_rows[0]
 
-        if b5 != 0 or s5 != 0 or b10 != 0 or s10 != 0:
-            top5 = int(b5 - s5)
-            top10 = int(b10 - s10)
-            print(f"🎯 命中五大/十大列: {r} -> top5={top5}, top10={top10}")
-            if "近月" in str(r) or "全部" in str(r) or "All" in str(r):
-                return top5, top10
-            return top5, top10
+    b5 = clean_num(
+        chosen.get("Top5TradersLongOpenInterest")
+        or chosen.get("Top5BuyOpenInterest")
+        or chosen.get("前五大交易人買方未沖銷部位數")
+    )
+    s5 = clean_num(
+        chosen.get("Top5TradersShortOpenInterest")
+        or chosen.get("Top5SellOpenInterest")
+        or chosen.get("前五大交易人賣方未沖銷部位數")
+    )
+    b10 = clean_num(
+        chosen.get("Top10TradersLongOpenInterest")
+        or chosen.get("Top10BuyOpenInterest")
+        or chosen.get("前十大交易人買方未沖銷部位數")
+    )
+    s10 = clean_num(
+        chosen.get("Top10TradersShortOpenInterest")
+        or chosen.get("Top10SellOpenInterest")
+        or chosen.get("前十大交易人賣方未沖銷部位數")
+    )
 
-    return 0, 0
+    top5 = int(b5 - s5)
+    top10 = int(b10 - s10)
+    print(f"🎯 五大/十大計算結果: b5={b5}, s5={s5} -> top5={top5} | b10={b10}, s10={s10} -> top10={top10}")
+    return top5, top10
 
 
 def get_taifex_pc_ratio() -> float:
@@ -281,4 +296,117 @@ def get_tsm_adr() -> tuple[float, float]:
     else:
         meta = result.get("meta", {})
         price = meta.get("regularMarketPrice")
-        previous
+        previous = meta.get("chartPreviousClose") or meta.get("previousClose")
+    return round(float(price), 2), round(float(price) - float(previous), 2)
+
+
+def load_history() -> list[dict]:
+    if not DATA_FILE.exists():
+        return []
+    with DATA_FILE.open("r", encoding="utf-8") as f:
+        data = json.load(f)
+    return data if isinstance(data, list) else []
+
+
+def save_history(history: list[dict]) -> None:
+    temp_file = DATA_FILE.with_suffix(".json.tmp")
+    with temp_file.open("w", encoding="utf-8") as f:
+        json.dump(history, f, ensure_ascii=False, indent=2)
+    temp_file.replace(DATA_FILE)
+
+
+def get_stock_data() -> None:
+    now_tw = datetime.now(TW_TZ)
+    print(f"開始更新台股盤後資料：{now_tw:%Y-%m-%d %H:%M:%S} (台灣時間)")
+
+    history = load_history()
+
+    trading_date, index_value, volume = get_twse_index_and_volume()
+    print(f"1. 大盤量價：{trading_date}, 指數={index_value}, 量={volume}億")
+
+    if index_value <= 0:
+        raise ValueError("大盤指數為 0，中止寫入以保護既有資料")
+
+    foreign = trust = dealer = 0.0
+    try:
+        foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
+        print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
+    except Exception as exc:
+        print(f"⚠️ 2. 三大法人抓取值略過：{exc}")
+
+    margin = 0.0
+    try:
+        margin = get_twse_margin(trading_date)
+        print(f"3. 融資餘額：{margin}億")
+    except Exception as exc:
+        print(f"⚠️ 3. 融資餘額抓取值略過：{exc}")
+
+    usd = 0.0
+    try:
+        usd = get_usd_twd()
+        print(f"4. 美元台幣：{usd}")
+    except Exception as exc:
+        print(f"⚠️ 4. 美元台幣抓取值略過：{exc}")
+
+    f_oi = 0
+    mtx_retail = tmf_retail = 0.0
+    try:
+        f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions()
+        print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
+    except Exception as exc:
+        print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
+
+    top5 = top10 = 0
+    try:
+        top5, top10 = get_taifex_top_traders()
+        print(f"6. 五大/十大：{top5} / {top10}")
+    except Exception as exc:
+        print(f"⚠️ 6. 五大/十大抓取值略過：{exc}")
+
+    pc_ratio = 0.0
+    try:
+        pc_ratio = get_taifex_pc_ratio()
+        print(f"7. P/C比：{pc_ratio}%")
+    except Exception as exc:
+        print(f"⚠️ 7. P/C比抓取值略過：{exc}")
+
+    tsm_adr = tsm_chg = 0.0
+    try:
+        tsm_adr, tsm_chg = get_tsm_adr()
+        print(f"9. 台積電ADR：{tsm_adr} ({tsm_chg})")
+    except Exception as exc:
+        print(f"⚠️ 9. 台積電ADR抓取值略過：{exc}")
+
+    record = {
+        "date": trading_date,
+        "update_time": now_tw.strftime("%Y-%m-%d %H:%M"),
+        "index": index_value,
+        "vol": volume,
+        "margin": margin,
+        "usd": usd,
+        "foreign": foreign,
+        "trust": trust,
+        "dealer": dealer,
+        "f_oi": f_oi,
+        "top5": top5,
+        "top10": top10,
+        "pc_ratio": pc_ratio,
+        "f_opt": 0.0,
+        "mtx_retail": mtx_retail,
+        "tmf_retail": tmf_retail,
+        "tsm_adr": tsm_adr,
+        "tsm_chg": tsm_chg,
+    }
+
+    history = [item for item in history if item.get("date") not in (trading_date, "2026-11-25")]
+    history.insert(0, record)
+    save_history(history)
+    print(f"✅ 更新完成：{trading_date}；共累積 {len(history)} 筆歷史紀錄")
+
+
+if __name__ == "__main__":
+    try:
+        get_stock_data()
+    except Exception as exc:
+        print(f"❌ 更新失敗：{exc}", file=sys.stderr)
+        raise
