@@ -113,13 +113,10 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
     if not rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
-    print("🔍 期交所三大法人期貨 第一筆資料:", rows[0])
-
     f_oi = 0
     for r in rows:
         row_text = str(r)
         if ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and "外資" in row_text:
-            print("🎯 找到疑似外資台指期列:", r)
             for k, v in r.items():
                 if any(word in str(k) for word in ["淨", "Net", "未平倉", "OI", "Lot", "口"]):
                     num = int(clean_num(v))
@@ -129,6 +126,52 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
             break
 
     return f_oi, 0.0, 0.0
+
+
+def get_taifex_top_traders() -> tuple[int, int]:
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/LargeTradersOpenInterestPositionForFutures"
+    rows = request_json(url)
+    if not rows:
+        raise ValueError("TAIFEX 大額交易人 OpenAPI 回傳為空")
+
+    print("🔍 期交所大額交易人 第一筆資料:", rows[0])
+
+    top5 = 0
+    top10 = 0
+    matched = False
+
+    for r in rows:
+        row_text = str(r)
+        # 篩選「臺股期貨 / TX」且為「全部月份 / All / 999999」的總計列（排除特定人或單一月份）
+        is_tx = ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text)
+        is_all_month = ("全部" in row_text or "All" in row_text or "999999" in row_text)
+        # 優先取一般交易人（非特定法人），若無區分則直接取該列
+        is_not_specific = ("特定" not in row_text)
+
+        if is_tx and is_all_month and is_not_specific:
+            b5 = s5 = b10 = s10 = 0.0
+            for k, v in r.items():
+                key_str = str(k)
+                if ("5" in key_str or "五" in key_str) and ("Buy" in key_str or "Long" in key_str or "買" in key_str):
+                    b5 = clean_num(v)
+                elif ("5" in key_str or "五" in key_str) and ("Sell" in key_str or "Short" in key_str or "賣" in key_str):
+                    s5 = clean_num(v)
+                elif ("10" in key_str or "十" in key_str) and ("Buy" in key_str or "Long" in key_str or "買" in key_str):
+                    b10 = clean_num(v)
+                elif ("10" in key_str or "十" in key_str) and ("Sell" in key_str or "Short" in key_str or "賣" in key_str):
+                    s10 = clean_num(v)
+
+            if b5 != 0 or s5 != 0 or b10 != 0 or s10 != 0:
+                top5 = int(b5 - s5)
+                top10 = int(b10 - s10)
+                matched = True
+                print(f"🎯 命中五大/十大列: {r} -> top5={top5}, top10={top10}")
+                break
+
+    if not matched:
+        print("⚠️ 尚未命中五大/十大列，請檢查上方第一筆資料欄位格式")
+
+    return top5, top10
 
 
 def get_tsm_adr() -> tuple[float, float]:
@@ -199,6 +242,13 @@ def get_stock_data() -> None:
     except Exception as exc:
         print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
 
+    top5 = top10 = 0
+    try:
+        top5, top10 = get_taifex_top_traders()
+        print(f"6. 五大/十大：{top5} / {top10}")
+    except Exception as exc:
+        print(f"⚠️ 6. 五大/十大抓取值略過：{exc}")
+
     tsm_adr = tsm_chg = 0.0
     try:
         tsm_adr, tsm_chg = get_tsm_adr()
@@ -217,8 +267,8 @@ def get_stock_data() -> None:
         "trust": trust,
         "dealer": dealer,
         "f_oi": f_oi,
-        "top5": 0,
-        "top10": 0,
+        "top5": top5,
+        "top10": top10,
         "pc_ratio": 0.0,
         "f_opt": 0.0,
         "mtx_retail": mtx_retail,
