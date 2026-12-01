@@ -68,7 +68,6 @@ def roc_to_iso(roc_str: str) -> str:
 
 
 def get_twse_index_and_volume() -> tuple[str, float, float]:
-    # 線路 1：證交所 RWD 網頁介面
     try:
         url = f"{TWSE_HOST}/rwd/zh/afterTrading/FMTQIK"
         data = request_json(url, {"response": "json"}, retries=2, delay=2.0)
@@ -82,7 +81,6 @@ def get_twse_index_and_volume() -> tuple[str, float, float]:
     except Exception as exc:
         print(f"⚠️ 證交所主站連線受阻，切換至 OpenAPI 備援線路: {exc}")
 
-    # 線路 2：證交所 OpenAPI 備援介面
     openapi_url = f"{TWSE_OPENAPI_HOST}/v1/exchangeReport/FMTQIK"
     rows = request_json(openapi_url, retries=3, delay=3.0)
     if not rows:
@@ -198,10 +196,67 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         elif "TMF" in row_text or "微型臺指" in row_text or "微型台指" in row_text:
             tmf_total_oi += oi_val
 
-    print(f"🔍 散戶比除錯: mtx_inst_net={mtx_inst_net}, mtx_total_oi={mtx_total_oi} | tmf_inst_net={tmf_inst_net}, tmf_total_oi={tmf_total_oi}")
     mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else 0.0
     tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else 0.0
     return f_oi, mtx_retail, tmf_retail
+
+
+def get_taifex_top_traders() -> tuple[int, int]:
+    url = f"{TAIFEX_OPENAPI_HOST}/v1/LargeTradersOpenInterestPositionForFutures"
+    rows = request_json(url)
+    if not rows:
+        raise ValueError("TAIFEX 大額交易人 OpenAPI 回傳為空")
+
+    tx_rows = []
+    for r in rows:
+        row_text = str(r)
+        is_tx = ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and (
+            "小型" not in row_text and "微型" not in row_text and "MTX" not in row_text and "TMF" not in row_text
+        )
+        if is_tx and "特定" not in row_text:
+            tx_rows.append(r)
+
+    if not tx_rows:
+        print("⚠️ 找不到臺股期貨大額交易人列，第一筆資料為:", rows[0])
+        return 0, 0
+
+    # 優先找近月（或全部）的列，若無明確字眼則取第一筆 TX 列
+    chosen = tx_rows[0]
+    for r in tx_rows:
+        rt = str(r)
+        if "近月" in rt or "全部" in rt or "All" in rt:
+            chosen = r
+            break
+
+    print("🔍 大額交易人選中列:", chosen)
+
+    b5 = s5 = b10 = s10 = 0.0
+    for k, v in chosen.items():
+        ks = str(k)
+        # 排除「特定」相關欄位
+        if "特定" in ks or "Specific" in ks:
+            continue
+        is_top5 = ("前五大" in ks or "前5大" in ks or "Top5" in ks or "5" in ks or "五" in ks) and (
+            "10" not in ks and "十" not in ks
+        )
+        is_top10 = ("前十大" in ks or "前10大" in ks or "Top10" in ks or "10" in ks or "十" in ks)
+
+        is_buy = ("買" in ks or "Buy" in ks or "Long" in ks or "多" in ks)
+        is_sell = ("賣" in ks or "Sell" in ks or "Short" in ks or "空" in ks)
+
+        if is_top5 and is_buy:
+            b5 = clean_num(v)
+        elif is_top5 and is_sell:
+            s5 = clean_num(v)
+        elif is_top10 and is_buy:
+            b10 = clean_num(v)
+        elif is_top10 and is_sell:
+            s10 = clean_num(v)
+
+    top5 = int(b5 - s5)
+    top10 = int(b10 - s10)
+    print(f"🎯 計算結果: b5={b5}, s5={s5} -> top5={top5} | b10={b10}, s10={s10} -> top10={top10}")
+    return top5, top10
 
 
 def get_taifex_pc_ratio() -> float:
@@ -215,8 +270,6 @@ def get_taifex_pc_ratio() -> float:
         key=lambda x: str(x.get("Date") or x.get("日期") or x.get("交易日期") or ""),
     )
     latest = sorted_rows[-1]
-    print("🔍 P/C 比最新一筆原始資料:", latest)
-
     for k, v in latest.items():
         if any(w in str(k) for w in ["比率", "Ratio", "PutCall", "P/C"]):
             val = clean_num(v)
@@ -293,6 +346,13 @@ def get_stock_data() -> None:
     except Exception as exc:
         print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
 
+    top5 = top10 = 0
+    try:
+        top5, top10 = get_taifex_top_traders()
+        print(f"6. 五大/十大：{top5} / {top10}")
+    except Exception as exc:
+        print(f"⚠️ 6. 五大/十大抓取值略過：{exc}")
+
     pc_ratio = 0.0
     try:
         pc_ratio = get_taifex_pc_ratio()
@@ -318,8 +378,8 @@ def get_stock_data() -> None:
         "trust": trust,
         "dealer": dealer,
         "f_oi": f_oi,
-        "top5": 0,
-        "top10": 0,
+        "top5": top5,
+        "top10": top10,
         "pc_ratio": pc_ratio,
         "f_opt": 0.0,
         "mtx_retail": mtx_retail,
