@@ -107,6 +107,24 @@ def get_usd_twd() -> float:
     return round(float(price), 3)
 
 
+def extract_net_oi(row: dict) -> int:
+    # 依優先順序尋找多空淨額未平倉口數欄位
+    priority_keys = [
+        "多空淨額未平倉口數",
+        "多空淨額口數",
+        "OpenInterestNetLot",
+        "OpenInterestNetVolume",
+    ]
+    for pk in priority_keys:
+        if pk in row and str(row[pk]).strip() != "":
+            return int(clean_num(row[pk]))
+    for k, v in row.items():
+        ks = str(k)
+        if ("淨額" in ks or "Net" in ks) and ("口" in ks or "Lot" in ks or "Volume" in ks or "OI" in ks):
+            return int(clean_num(v))
+    return 0
+
+
 def get_taifex_futures_positions() -> tuple[int, float, float]:
     url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     rows = request_json(url)
@@ -116,22 +134,25 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
     f_oi = 0
     mtx_inst_net = 0
     tmf_inst_net = 0
+    found_f_oi = False
 
     for r in rows:
         row_text = str(r)
-        net_val = 0
-        for k, v in r.items():
-            ks = str(k)
-            if any(w in ks for w in ["多空淨額未平倉口數", "多空淨額口數", "OpenInterestNetLot", "OpenInterestNetVolume", "淨額"]):
-                net_val = int(clean_num(v))
-                if net_val != 0:
-                    break
-        if ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and "外資" in row_text:
+        net_val = extract_net_oi(r)
+        is_tx = ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and (
+            "小型" not in row_text and "微型" not in row_text and "MTX" not in row_text and "TMF" not in row_text
+        )
+        if is_tx and "外資" in row_text and not found_f_oi:
             f_oi = net_val
+            found_f_oi = True
+            print(f"🎯 外資台指期命中: {r} -> f_oi={f_oi}")
         elif "MTX" in row_text or "小型臺指" in row_text or "小型台指" in row_text:
             mtx_inst_net += net_val
         elif "TMF" in row_text or "微型臺指" in row_text or "微型台指" in row_text:
             tmf_inst_net += net_val
+
+    if not found_f_oi:
+        print("⚠️ 未命中外資台指期，第一筆資料:", rows[0])
 
     daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_rows = request_json(daily_url)
@@ -143,7 +164,7 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         oi_val = 0
         for k, v in r.items():
             ks = str(k)
-            if any(w in ks for w in ["未沖銷契約量", "未平倉量", "OpenInterest", "OI"]):
+            if any(w in ks for w in ["未沖銷契約量", "未平倉量", "OpenInterest"]):
                 oi_val = int(clean_num(v))
                 if oi_val > 0:
                     break
@@ -154,11 +175,6 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
 
     mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else 0.0
     tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else 0.0
-
-    if f_oi == 0 or (mtx_retail == 0.0 and tmf_retail == 0.0):
-        print("🔍 期貨三大法人第一筆:", rows[0] if rows else None)
-        print("🔍 期貨日報第一筆:", daily_rows[0] if daily_rows else None)
-
     return f_oi, mtx_retail, tmf_retail
 
 
@@ -168,12 +184,15 @@ def get_taifex_top_traders() -> tuple[int, int]:
     if not rows:
         raise ValueError("TAIFEX 大額交易人 OpenAPI 回傳為空")
 
+    print("🔍 大額交易人第一筆資料:", rows[0])
+
     top5 = top10 = 0
     for r in rows:
         row_text = str(r)
-        is_tx = ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text)
-        is_not_specific = ("特定" not in row_text)
-        if is_tx and is_not_specific:
+        is_tx = ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and (
+            "小型" not in row_text and "微型" not in row_text and "MTX" not in row_text and "TMF" not in row_text
+        )
+        if is_tx and "特定" not in row_text:
             b5 = s5 = b10 = s10 = 0.0
             for k, v in r.items():
                 ks = str(k)
@@ -188,11 +207,9 @@ def get_taifex_top_traders() -> tuple[int, int]:
             if b5 != 0 or s5 != 0 or b10 != 0 or s10 != 0:
                 top5 = int(b5 - s5)
                 top10 = int(b10 - s10)
+                print(f"🎯 大額交易人命中: {r} -> top5={top5}, top10={top10}")
                 if "近月" in row_text or "全部" in row_text or "All" in row_text:
                     break
-
-    if top5 == 0 and top10 == 0:
-        print("🔍 大額交易人第一筆:", rows[0])
 
     return top5, top10
 
@@ -208,7 +225,6 @@ def get_taifex_pc_ratio() -> float:
             val = clean_num(v)
             if val > 0:
                 return round(val, 2)
-    print("🔍 P/C 比最新一筆:", latest)
     return 0.0
 
 
