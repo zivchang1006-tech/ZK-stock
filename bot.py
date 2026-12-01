@@ -7,7 +7,7 @@ import requests
 TW_TZ = timezone(timedelta(hours=8))
 DATA_FILE = Path("data.json")
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
 }
 
@@ -25,14 +25,14 @@ def clean_num(val) -> float:
 
 
 def request_json(url: str, params: dict = None):
-    resp = requests.get(url, params=params, headers=HEADERS, timeout=20)
+    resp = requests.get(url, params=params, headers=HEADERS, timeout=25)
     resp.raise_for_status()
     return resp.json()
 
 
 def get_twse_index_and_volume() -> tuple[str, float, float]:
-    """取得最新交易日、加權指數收盤及成交金額(億)。"""
-    data = request_json("https://twse.com.tw", {"response": "json"})
+    url = "https://twse.com.tw"
+    data = request_json(url, {"response": "json"})
     rows = data.get("data") or []
     if not rows:
         raise ValueError("TWSE FMTQIK 大盤成交資訊回傳為空")
@@ -45,9 +45,9 @@ def get_twse_index_and_volume() -> tuple[str, float, float]:
 
 
 def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, float]:
-    """取得三大法人現貨買賣超(億)。"""
     ymd = trading_date.replace("-", "")
-    data = request_json("https://twse.com.tw", {"response": "json", "dayDate": ymd, "type": "day"})
+    url = "https://twse.com.tw"
+    data = request_json(url, {"response": "json", "dayDate": ymd, "type": "day"})
     rows = data.get("data") or []
     if not rows:
         raise ValueError(f"TWSE BFI82U ({trading_date}) 三大法人資料尚未公布或為空")
@@ -66,21 +66,20 @@ def get_twse_institutional_amounts(trading_date: str) -> tuple[float, float, flo
 
 
 def get_twse_margin(trading_date: str) -> float:
-    """取得大盤融資餘額(億)。"""
     ymd = trading_date.replace("-", "")
-    data = request_json("https://twse.com.tw", {"response": "json", "date": ymd, "selectType": "MS"})
+    url = "https://twse.com.tw"
+    data = request_json(url, {"response": "json", "date": ymd, "selectType": "MS"})
     tables = data.get("tables") or []
     for tbl in tables:
         for r in tbl.get("data") or []:
             if "融資金額" in str(r[0]):
-                # 單位為千元，除以 100,000 轉為億元
                 return round(clean_num(r[5]) / 100_000, 1)
     raise ValueError(f"TWSE MI_MARGN ({trading_date}) 找不到融資金額欄位")
 
 
 def get_usd_twd() -> float:
-    """取得美元兌台幣匯率。"""
-    payload = request_json("https://yahoo.com", {"range": "5d", "interval": "1d"})
+    url = "https://yahoo.com"
+    payload = request_json(url, {"range": "5d", "interval": "1d"})
     meta = payload["chart"]["result"][0]["meta"]
     price = meta.get("regularMarketPrice") or meta.get("previousClose")
     if not price:
@@ -89,8 +88,8 @@ def get_usd_twd() -> float:
 
 
 def get_taifex_futures_positions() -> tuple[int, float, float]:
-    """取得外資台指期淨未平倉、小台與微台散戶多空比(%)。"""
-    rows = request_json("https://taifex.com.tw")
+    url = "https://taifex.com.tw"
+    rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
@@ -110,8 +109,8 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         elif "微型臺指" in name or name == "TMF":
             tmf_inst_net += net_oi
 
-    # 取得全市場未平倉口數計算散戶比例
-    daily_rows = request_json("https://taifex.com.tw")
+    daily_url = "https://taifex.com.tw"
+    daily_rows = request_json(daily_url)
     mtx_total_oi = tmf_total_oi = 0
     for r in daily_rows:
         if str(r.get("TradingSession") or r.get("交易時段")) not in ("一般", "Regular", ""):
@@ -129,8 +128,8 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
 
 
 def get_taifex_top_traders() -> tuple[int, int]:
-    """取得台指期五大及十大交易人淨未平倉口數。"""
-    rows = request_json("https://taifex.com.tw")
+    url = "https://taifex.com.tw"
+    rows = request_json(url)
     top5 = top10 = 0
     for r in rows:
         code = str(r.get("ContractCode") or r.get("契約名稱") or "")
@@ -147,8 +146,8 @@ def get_taifex_top_traders() -> tuple[int, int]:
 
 
 def get_taifex_pc_ratio() -> float:
-    """取得臺指選擇權 Put/Call 未平倉比(%)。"""
-    rows = request_json("https://taifex.com.tw")
+    url = "https://taifex.com.tw"
+    rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX PutCallRatio 回傳為空")
     latest = rows[-1]
@@ -157,8 +156,8 @@ def get_taifex_pc_ratio() -> float:
 
 
 def get_taifex_foreign_options_value() -> float:
-    """取得外資臺指選擇權淨未平倉契約金額(萬元)。"""
-    rows = request_json("https://taifex.com.tw")
+    url = "https://taifex.com.tw"
+    rows = request_json(url)
     total_thousand = 0.0
     for r in rows:
         name = str(r.get("ContractCode") or r.get("商品名稱") or "")
@@ -170,8 +169,8 @@ def get_taifex_foreign_options_value() -> float:
 
 
 def get_tsm_adr() -> tuple[float, float]:
-    """取得台積電 ADR 最新價格及漲跌價差。"""
-    payload = request_json("https://yahoo.com", {"range": "5d", "interval": "1d"})
+    url = "https://yahoo.com"
+    payload = request_json(url, {"range": "5d", "interval": "1d"})
     result = payload["chart"]["result"][0]
     meta = result.get("meta", {})
     price = meta.get("regularMarketPrice")
@@ -202,14 +201,31 @@ def get_stock_data() -> None:
     print(f"開始更新台股盤後資料：{now_tw:%Y-%m-%d %H:%M:%S} (台灣時間)")
 
     trading_date, index_value, volume = get_twse_index_and_volume()
+    print(f"1. 大盤量價：{trading_date}, 指數={index_value}, 量={volume}億")
+
     foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
+    print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
+
     margin = get_twse_margin(trading_date)
+    print(f"3. 融資餘額：{margin}億")
+
     usd = get_usd_twd()
+    print(f"4. 美元台幣：{usd}")
+
     f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions()
+    print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
+
     top5, top10 = get_taifex_top_traders()
+    print(f"6. 五大/十大：{top5} / {top10}")
+
     pc_ratio = get_taifex_pc_ratio()
+    print(f"7. P/C比：{pc_ratio}%")
+
     f_opt = get_taifex_foreign_options_value()
+    print(f"8. 外資選擇權：{f_opt}萬")
+
     tsm_adr, tsm_chg = get_tsm_adr()
+    print(f"9. 台積電ADR：{tsm_adr} ({tsm_chg})")
 
     record = {
         "date": trading_date,
@@ -233,7 +249,6 @@ def get_stock_data() -> None:
     }
 
     history = load_history()
-    # 移除同日舊資料與測試假資料，將最新交易日插入最上方
     history = [item for item in history if item.get("date") not in (trading_date, "2026-11-25")]
     history.insert(0, record)
     save_history(history)
