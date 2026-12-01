@@ -41,12 +41,24 @@ def request_json(url: str, params: dict = None, retries: int = 4, delay: float =
         custom_headers["Referer"] = "https://www.twse.com.tw/"
     elif "taifex.com.tw" in url:
         custom_headers["Referer"] = "https://www.taifex.com.tw/"
+        custom_headers["Origin"] = "https://www.taifex.com.tw"
 
     for attempt in range(1, retries + 1):
         try:
             resp = SESSION.get(url, params=params, headers=custom_headers, timeout=30)
             resp.raise_for_status()
-            return resp.json()
+            raw_text = resp.text or ""
+            if not raw_text.strip():
+                raise ValueError(
+                    f"回應內容為空 (HTTP {resp.status_code}, Content-Type={resp.headers.get('Content-Type')})"
+                )
+            try:
+                return resp.json()
+            except ValueError as json_err:
+                snippet = raw_text.strip()[:120].replace("\n", " ")
+                raise ValueError(
+                    f"非合法 JSON (HTTP {resp.status_code}, len={len(raw_text)}, 片段='{snippet}'): {json_err}"
+                )
         except Exception as exc:
             last_err = exc
             print(f"⚠️ 第 {attempt}/{retries} 次連線失敗 ({url}): {exc}")
@@ -118,12 +130,21 @@ def get_twse_margin(trading_date: str) -> float:
     url = f"{TWSE_HOST}/rwd/zh/marginTrading/MI_MARGN"
     data = request_json(url, {"response": "json", "date": ymd, "selectType": "MS"}, retries=3, delay=2.5)
     tables = data.get("tables") or []
-    for tbl in tables:
+    print(f"🔍 MI_MARGN ({trading_date}) tables 數量: {len(tables)}")
+
+    for t_idx, tbl in enumerate(tables):
         for r in tbl.get("data") or []:
-            if "融資金額" in str(r[0]):
-                val = round(clean_num(r[5]) / 100_000, 2)
-                if val > 0:
-                    return val
+            row_label = str(r[0]).strip() if len(r) > 0 else ""
+            if "融資" in row_label:
+                print(f"   [table {t_idx}] {r}")
+            if "融資金額" in row_label:
+                # 優先嘗試常見欄位索引（交易單位多為千元，除以 100,000 轉為億元）
+                for col_idx in (5, 4, 6, 3):
+                    if len(r) > col_idx:
+                        val = round(clean_num(r[col_idx]) / 100_000, 2)
+                        if val > 100:
+                            print(f"🎯 融資金額命中 col[{col_idx}] -> {val} 億")
+                            return val
     raise ValueError(f"TWSE MI_MARGN ({trading_date}) 找不到有效融資金額")
 
 
@@ -160,6 +181,9 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
     if not rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
+    print("🔍 三大法人期貨未平倉 API 第1筆欄位:", list(rows[0].keys()) if isinstance(rows[0], dict) else type(rows[0]))
+    print("🔍 三大法人期貨未平倉 API 第1筆內容:", rows[0])
+
     f_oi = 0
     mtx_inst_net = 0
     tmf_inst_net = 0
@@ -171,9 +195,10 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         is_tx = ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and (
             "小型" not in row_text and "微型" not in row_text and "MTX" not in row_text and "TMF" not in row_text
         )
-        if is_tx and "外資" in row_text and not found_f_oi:
+        if is_tx and ("外資" in row_text or "Foreign" in row_text) and not found_f_oi:
             f_oi = net_val
             found_f_oi = True
+            print(f"🎯 外資 TX 淨部位命中: {net_val} | 列: {r}")
         elif "MTX" in row_text or "小型臺指" in row_text or "小型台指" in row_text:
             mtx_inst_net += net_val
         elif "TMF" in row_text or "微型臺指" in row_text or "微型台指" in row_text:
@@ -181,6 +206,8 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
 
     daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_rows = request_json(daily_url)
+    print("🔍 期貨每日行情 API 第1筆欄位:", list(daily_rows[0].keys()) if daily_rows and isinstance(daily_rows[0], dict) else type(daily_rows[0] if daily_rows else None))
+
     mtx_total_oi = tmf_total_oi = 0
     for r in daily_rows:
         row_text = str(r)
@@ -198,6 +225,7 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
         elif "TMF" in row_text or "微型臺指" in row_text or "微型台指" in row_text:
             tmf_total_oi += oi_val
 
+    print(f"🔍 MTX 法人淨={mtx_inst_net}, 總OI={mtx_total_oi} | TMF 法人淨={tmf_inst_net}, 總OI={tmf_total_oi}")
     mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else 0.0
     tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else 0.0
     return f_oi, mtx_retail, tmf_retail
@@ -209,10 +237,8 @@ def get_taifex_top_traders() -> tuple[int, int]:
     if not rows:
         raise ValueError("TAIFEX 大額交易人 OpenAPI 回傳為空")
 
-    # 印出第一筆完整結構，方便確認期交所回傳的實際欄位名稱
     print("🔍 大額交易人 API 第1筆原始資料:", rows[0])
 
-    # 篩選出臺股期貨 (TX) 的所有列
     tx_rows = []
     for r in rows:
         code = str(r.get("ContractCode") or r.get("Contract") or r.get("契約名稱") or r.get("商品名稱") or r).strip()
@@ -228,7 +254,6 @@ def get_taifex_top_traders() -> tuple[int, int]:
     if not tx_rows:
         return 0, 0
 
-    # 優先找一般交易人(TraderType == 0 或不含特定)且為近月(非 999999/全部)的列
     chosen = None
     for r in tx_rows:
         ttype = str(r.get("TraderType") or r.get("交易人類別") or "")
@@ -398,7 +423,7 @@ def get_stock_data() -> None:
         "tsm_chg": tsm_chg,
     }
 
-    history = [item for item in history if item.get("date") not in (trading_date, "2026-11-25")]
+    history = [item for item in history if item.get("date") != trading_date]
     history.insert(0, record)
     save_history(history)
     print(f"✅ 更新完成：{trading_date}；共累積 {len(history)} 筆歷史紀錄")
