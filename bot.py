@@ -3,6 +3,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from bs4 import BeautifulSoup
 import requests
 
 TW_TZ = timezone(timedelta(hours=8))
@@ -254,12 +255,33 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
 
 
 def get_taifex_top_traders(trading_date: str) -> tuple[int, int]:
-    """
-    期交所原 /v1/LargeTradersOpenInterestPositionForFutures 端點目前會回傳 HTML 網頁而非 JSON[cite: 5]。
-    暫時回傳 0, 0 避免連續重試拖慢排程，待接上有效資料來源或以手動補登/微調處理。
-    """
-    print(f"⚠️ ({trading_date}) 大額交易人舊 OpenAPI 端點回傳 HTML，暫略過自動抓取（維持 0 / 可於網頁手動補登）")
-    return 0, 0
+    """從玩股網「期貨三大法人及大額交易人未平倉」抓取台指期前五大 / 前十大未平倉多空淨額。"""
+    url = "https://www.wantgoo.com/futures/large-traders/net-open-interest"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Referer": "https://www.wantgoo.com/futures/large-traders/net-open-interest",
+    }
+    target_slash = trading_date.replace("-", "/")
+    target_dash = trading_date
+
+    resp = SESSION.get(url, headers=headers, timeout=30)
+    resp.raise_for_status()
+    soup = BeautifulSoup(resp.text, "html.parser")
+
+    for row in soup.select("table tr"):
+        cols = [td.get_text(" ", strip=True) for td in row.select("th, td")]
+        if len(cols) < 3:
+            continue
+        date_cell = cols[0].strip()
+        if target_slash in date_cell or target_dash in date_cell:
+            top5_parts = cols[1].split()
+            top10_parts = cols[2].split()
+            top5 = int(clean_num(top5_parts[-1])) if top5_parts else 0
+            top10 = int(clean_num(top10_parts[-1])) if top10_parts else 0
+            print(f"🎯 玩股網大額交易人 ({date_cell}): 五大={top5}, 十大={top10}")
+            return top5, top10
+
+    raise ValueError(f"玩股網頁面找不到 {trading_date} 的大額交易人資料")
 
 
 def get_taifex_pc_ratio() -> float:
