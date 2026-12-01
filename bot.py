@@ -113,39 +113,20 @@ def get_taifex_futures_positions() -> tuple[int, float, float]:
     if not rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
+    print("🔍 期交所三大法人期貨 第一筆資料:", rows[0])
+
     f_oi = 0
-    matched = False
-
     for r in rows:
-        code = str(
-            r.get("ContractCode")
-            or r.get("Contract")
-            or r.get("契約名稱")
-            or r.get("商品名稱")
-            or ""
-        ).strip()
-        identity = str(
-            r.get("Identity")
-            or r.get("Item")
-            or r.get("身分別")
-            or ""
-        ).strip()
-        net_raw = (
-            r.get("OpenInterestNetLot")
-            or r.get("OpenInterestNetVolume")
-            or r.get("多空淨額未平倉口數")
-            or r.get("多空淨額口數")
-        )
-
-        if (code in ("TX", "臺股期貨", "台股期貨") or "臺股期貨" in code) and "外資" in identity:
-            f_oi = int(clean_num(net_raw))
-            matched = True
-            print(f"DEBUG 外資台指期命中列: code={code}, identity={identity}, net_raw={net_raw} -> {f_oi}")
+        row_text = str(r)
+        if ("TX" in row_text or "臺股期貨" in row_text or "台股期貨" in row_text) and "外資" in row_text:
+            print("🎯 找到疑似外資台指期列:", r)
+            for k, v in r.items():
+                if any(word in str(k) for word in ["淨", "Net", "未平倉", "OI", "Lot", "口"]):
+                    num = int(clean_num(v))
+                    if num != 0:
+                        f_oi = num
+                        break
             break
-
-    if not matched:
-        print("⚠️ 未匹配到外資台指期，第一筆資料 keys:", list(rows[0].keys()))
-        print("⚠️ 第一筆範例:", rows[0])
 
     return f_oi, 0.0, 0.0
 
