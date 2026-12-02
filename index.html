@@ -257,7 +257,7 @@
     topList.forEach(function(item) {
       if (item.val > 0) add(item.label, 'red', 1, '淨多單 ' + item.val + ' 口');
       else if (item.val < 0) add(item.label, 'green', -1, '淨空單 ' + item.val + ' 口');
-      else add(item.label, 'neutral', 0, '0 口 / 尚未抓取');
+      else add(item.label, 'neutral', 0, '0 口 / 手動補登');
     });
 
     if (curr.pc_ratio > 0 && curr.pc_ratio < 95) add('P/C比', 'green', -1, curr.pc_ratio + '% (<95%)');
