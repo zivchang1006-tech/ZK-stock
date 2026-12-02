@@ -289,15 +289,4 @@ def save_history(history: list[dict]) -> None:
     temp_file = DATA_FILE.with_suffix(".json.tmp")
     with temp_file.open("w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
-    temp_file.replace(DATA_FILE)
-
-
-def get_stock_data() -> None:
-    now_tw = datetime.now(TW_TZ)
-    print(f"開始更新台股盤後資料：{now_tw:%Y-%m-%d %H:%M:%S} (台灣時間)")
-
-    history = load_history()
-    existing_by_date = {item.get("date"): item for item in history if item.get("date")}
-
-    trading_date, index_value, volume = get_twse_index_and_volume()
-    print(f"1. 大盤
+    temp_file.
