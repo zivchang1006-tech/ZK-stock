@@ -2,10 +2,9 @@ name: Update TW Stock Data
 
 on:
   schedule:
-    # GitHub Actions 使用 UTC 時間（台灣時間 UTC+8 需減 8 小時）
-    # 範例：UTC 07:40 對應台灣時間 週一至週五 15:40
-    - cron: '40 7 * * 1-5'
-  workflow_dispatch: # 保留手動觸發按鈕，方便隨時在 GitHub 測試
+    # 台灣時間 UTC+8，UTC 09:30 = 台灣時間 週一至週五 17:30
+    - cron: '30 9 * * 1-5'
+  workflow_dispatch:
 
 permissions:
   contents: write
