@@ -159,7 +159,6 @@ def get_usd_twd() -> float:
 
 
 def extract_open_interest_net(row: dict) -> int:
-    """只抓「未平倉淨口數」，避免誤抓當日交易淨量 TradingVolume(Net)。"""
     priority_keys = [
         "OpenInterest(Net)",
         "多空淨額未平倉口數",
@@ -177,8 +176,7 @@ def extract_open_interest_net(row: dict) -> int:
     return 0
 
 
-def filter_rows_by_target_date(rows: list[dict], target_ymd: str) -> list[dict]:
-    """優先篩選符合 target_ymd 的列；若當天尚無資料，則退回最新日期的列。"""
+def filter_rows_by_target_date(rows: list[dict], target_ymd: str) -> tuple[list[dict], str]:
     dated_rows = []
     for r in rows:
         d_raw = r.get("Date") or r.get("日期") or r.get("交易日期") or ""
@@ -187,15 +185,14 @@ def filter_rows_by_target_date(rows: list[dict], target_ymd: str) -> list[dict]:
             dated_rows.append((d_norm, r))
 
     if not dated_rows:
-        return rows
+        return rows, target_ymd
 
     exact_matches = [r for d_norm, r in dated_rows if d_norm == target_ymd]
     if exact_matches:
-        return exact_matches
+        return exact_matches, target_ymd
 
     latest_date = max(d_norm for d_norm, _ in dated_rows)
-    print(f"⚠️ 期交所資料尚無 {target_ymd}，改用最新日期 {latest_date}")
-    return [r for d_norm, r in dated_rows if d_norm == latest_date]
+    return [r for d_norm, r in dated_rows if d_norm == latest_date], latest_date
 
 
 def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
@@ -205,7 +202,9 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
     if not raw_rows:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
-    rows = filter_rows_by_target_date(raw_rows, target_ymd)
+    rows, used_date = filter_rows_by_target_date(raw_rows, target_ymd)
+    if used_date != target_ymd:
+        print(f"⚠️ 三大法人期貨尚無 {target_ymd}，使用 {used_date}")
 
     f_oi = 0
     mtx_inst_net = 0
@@ -224,7 +223,6 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
         if is_tx and ("外資" in item or "Foreign" in item) and not found_f_oi:
             f_oi = net_val
             found_f_oi = True
-            print(f"🎯 外資 TX 未平倉淨口數 ({r.get('Date')}): {f_oi}")
         elif is_mtx:
             mtx_inst_net += net_val
         elif is_tmf:
@@ -232,7 +230,9 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
 
     daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_raw_rows = request_json(daily_url)
-    daily_rows = filter_rows_by_target_date(daily_raw_rows, target_ymd)
+    daily_rows, daily_used_date = filter_rows_by_target_date(daily_raw_rows, target_ymd)
+    if daily_used_date != target_ymd:
+        print(f"⚠️ 期貨每日行情尚無 {target_ymd}，使用 {daily_used_date}")
 
     mtx_total_oi = tmf_total_oi = 0
     for r in daily_rows:
@@ -248,40 +248,56 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
         elif contract == "TMF" or "微型臺指" in contract or "微型台指" in contract:
             tmf_total_oi += oi_val
 
-    print(f"🔍 MTX 法人未平倉淨={mtx_inst_net}, 總OI={mtx_total_oi} | TMF 法人未平倉淨={tmf_inst_net}, 總OI={tmf_total_oi}")
     mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else 0.0
     tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else 0.0
     return f_oi, mtx_retail, tmf_retail
 
 
 def get_taifex_top_traders(trading_date: str) -> tuple[int, int]:
-    """從玩股網「期貨三大法人及大額交易人未平倉」抓取台指期前五大 / 前十大未平倉多空淨額。"""
-    url = "https://www.wantgoo.com/futures/large-traders/net-open-interest"
+    """
+    嘗試期交所大額交易人查詢頁 GET/POST；若網頁結構改版或尚未公布則印出提示並回傳 0, 0，
+    方便後續於儀表板「手動補登 / 微調數據」填入玩股網或財經M平方數值。
+    """
+    url = "https://www.taifex.com.tw/cht/3/largeTraderFutQry"
+    query_date = trading_date.replace("-", "/")
     headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-        "Referer": "https://www.wantgoo.com/futures/large-traders/net-open-interest",
+        "Referer": url,
+        "Origin": "https://www.taifex.com.tw",
+        "Content-Type": "application/x-www-form-urlencoded",
     }
-    target_slash = trading_date.replace("-", "/")
-    target_dash = trading_date
 
-    resp = SESSION.get(url, headers=headers, timeout=30)
+    SESSION.get(url, timeout=20)
+    payload = {
+        "queryStartDate": query_date,
+        "queryEndDate": query_date,
+        "commodityId": "TXF",
+    }
+    resp = SESSION.post(url, data=payload, headers=headers, timeout=30)
     resp.raise_for_status()
+    resp.encoding = "utf-8"
+
     soup = BeautifulSoup(resp.text, "html.parser")
+    for tr in soup.select("table tr"):
+        cells = [td.get_text(" ", strip=True) for td in tr.select("th, td")]
+        joined = " ".join(cells)
+        if ("臺股期貨" in joined or "台股期貨" in joined) and ("所有契約" not in joined and "全部" not in joined):
+            nums = []
+            for cell in cells:
+                cleaned = cell.replace(",", "").replace("%", "").strip()
+                if cleaned.isdigit() and len(cleaned) == 6 and cleaned.startswith("20"):
+                    continue
+                try:
+                    nums.append(float(cleaned))
+                except ValueError:
+                    continue
+            if len(nums) >= 8:
+                top5 = int(round(nums[0] - nums[2]))
+                top10 = int(round(nums[4] - nums[6]))
+                if top5 != 0 or top10 != 0:
+                    return top5, top10
 
-    for row in soup.select("table tr"):
-        cols = [td.get_text(" ", strip=True) for td in row.select("th, td")]
-        if len(cols) < 3:
-            continue
-        date_cell = cols[0].strip()
-        if target_slash in date_cell or target_dash in date_cell:
-            top5_parts = cols[1].split()
-            top10_parts = cols[2].split()
-            top5 = int(clean_num(top5_parts[-1])) if top5_parts else 0
-            top10 = int(clean_num(top10_parts[-1])) if top10_parts else 0
-            print(f"🎯 玩股網大額交易人 ({date_cell}): 五大={top5}, 十大={top10}")
-            return top5, top10
-
-    raise ValueError(f"玩股網頁面找不到 {trading_date} 的大額交易人資料")
+    print(f"⚠️ ({trading_date}) 大額交易人自動抓取無有效資料，維持 0（可於網頁手動補登）")
+    return 0, 0
 
 
 def get_taifex_pc_ratio() -> float:
