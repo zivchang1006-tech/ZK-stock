@@ -1,11 +1,11 @@
 [
   {
     "date": "2026-12-02",
-    "update_time": "2026-12-02 22:46",
+    "update_time": "2026-12-02 22:52",
     "index": 41252.01,
     "vol": 10224.5,
     "margin": 4341.8,
-    "usd": 32.972,
+    "usd": 32.963,
     "foreign": -2.67,
     "trust": 49.14,
     "dealer": -56.95,
@@ -14,10 +14,10 @@
     "top10": 0,
     "pc_ratio": 115.84,
     "f_opt": 0.0,
-    "mtx_retail": -13.71,
-    "tmf_retail": 26.68,
-    "tsm_adr": 372.34,
-    "tsm_chg": -5.98
+    "mtx_retail": -2690.75,
+    "tmf_retail": 32.52,
+    "tsm_adr": 374.2,
+    "tsm_chg": -4.12
   },
   {
     "date": "2026-12-01",
