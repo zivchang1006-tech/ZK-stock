@@ -7,6 +7,7 @@ import requests
 
 TW_TZ = timezone(timedelta(hours=8))
 DATA_FILE = Path("data.json")
+BACKUP_FILE = Path("data_backup.json")
 
 SESSION = requests.Session()
 SESSION.headers.update({
@@ -152,13 +153,11 @@ def get_usd_twd() -> float:
 
 
 def extract_open_interest_net(row: dict) -> int:
-    """萃取法人期貨未平倉淨口數（多空淨額未平倉口數）。"""
     priority_keys = [
+        "OpenInterest(Net)",
         "多空淨額未平倉口數",
-        "多空淨額口數",
         "OpenInterestNetLot",
         "OpenInterestNetVolume",
-        "OpenInterest(Net)",
     ]
     for pk in priority_keys:
         if pk in row and str(row[pk]).strip() != "":
@@ -171,7 +170,7 @@ def extract_open_interest_net(row: dict) -> int:
     return 0
 
 
-def filter_rows_by_target_date(rows: list[dict], target_ymd: str) -> tuple[list[dict], str]:
+def get_exact_date_rows(rows: list[dict], target_ymd: str) -> tuple[list[dict], str]:
     dated_rows = []
     for r in rows:
         d_raw = r.get("Date") or r.get("日期") or r.get("交易日期") or ""
@@ -180,66 +179,75 @@ def filter_rows_by_target_date(rows: list[dict], target_ymd: str) -> tuple[list[
             dated_rows.append((d_norm, r))
 
     if not dated_rows:
-        return rows, target_ymd
+        return [], ""
 
     exact_matches = [r for d_norm, r in dated_rows if d_norm == target_ymd]
     if exact_matches:
         return exact_matches, target_ymd
 
     latest_date = max(d_norm for d_norm, _ in dated_rows)
-    return [r for d_norm, r in dated_rows if d_norm == latest_date], latest_date
+    return [], latest_date
 
 
-def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
+def is_mtx_contract(val: str) -> bool:
+    s = str(val).strip()
+    return s in ("MTX", "小型臺指", "小型台指") or ("小型" in s and "指" in s)
+
+
+def is_tmf_contract(val: str) -> bool:
+    s = str(val).strip()
+    return s in ("TMF", "微型臺指", "微型台指") or ("微型" in s and "指" in s)
+
+
+def is_tx_contract(val: str) -> bool:
+    s = str(val).strip()
+    return (s in ("TX", "臺股期貨", "台股期貨") or ("股期貨" in s)) and not is_mtx_contract(s) and not is_tmf_contract(s)
+
+
+def get_taifex_futures_positions(trading_date: str, fallback_tuple: tuple[int, float, float]) -> tuple[int, float, float]:
     """
-    第一步：精準抓出外資臺股期貨（TX）未平倉淨口數
-    第二步：精準抓出小台（MTX）與微台（TMF）散戶多空比
+    若期交所尚未更新到目標交易日，則保留原本既有數值，不以其他日期錯誤覆蓋。
     """
+    fb_oi, fb_mtx, fb_tmf = fallback_tuple
     target_ymd = normalize_ymd(trading_date)
+
     url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     raw_rows = request_json(url)
-    if not raw_rows:
-        raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
+    rows, latest_inst_date = get_exact_date_rows(raw_rows or [], target_ymd)
 
-    rows, used_date = filter_rows_by_target_date(raw_rows, target_ymd)
-    print(f"📌 期貨三大法人資料日期: {used_date}（目標交易日: {target_ymd}）")
+    if not rows:
+        print(f"⚠️ 期貨三大法人尚無 {target_ymd} 資料（API 最新為 {latest_inst_date}），保留既有外資未平倉 {fb_oi}")
+        f_oi = fb_oi
+        mtx_inst_net = tmf_inst_net = 0
+        has_inst_today = False
+    else:
+        has_inst_today = True
+        f_oi = fb_oi
+        mtx_inst_net = tmf_inst_net = 0
+        for r in rows:
+            code = str(r.get("ContractCode") or r.get("契約") or r.get("契約名稱") or "").strip()
+            item = str(r.get("Item") or r.get("身分別") or "").strip()
+            net_val = extract_open_interest_net(r)
 
-    f_oi = 0
-    found_f_oi = False
-    mtx_inst_net = 0
-    tmf_inst_net = 0
+            if is_tx_contract(code) and ("外資" in item or "Foreign" in item):
+                f_oi = net_val
+            if is_mtx_contract(code):
+                mtx_inst_net += net_val
+            elif is_tmf_contract(code):
+                tmf_inst_net += net_val
 
-    for r in rows:
-        code = str(r.get("ContractCode") or r.get("契約") or r.get("契約名稱") or "").strip()
-        item = str(r.get("Item") or r.get("身分別") or "").strip()
-        net_val = extract_open_interest_net(r)
-
-        # 第一步：外資臺股期貨（TX，排除小台 MTX / 微台 TMF）
-        is_tx = (code == "TX" or ("臺股期貨" in code or "台股期貨" in code)) and (
-            "小" not in code and "微" not in code
-        )
-        is_foreign = ("外資" in item or "Foreign" in item)
-        if is_tx and is_foreign and not found_f_oi:
-            f_oi = net_val
-            found_f_oi = True
-            print(f"🎯 [Step 1] 外資 TX 未平倉: {f_oi}（原始列: {r}）")
-
-        # 第二步：三大法人淨口數（小台 MTX / 微台 TMF）
-        if code == "MTX" or "小型臺指" in code or "小型台指" in code:
-            mtx_inst_net += net_val
-        elif code == "TMF" or "微型臺指" in code or "微型台指" in code:
-            tmf_inst_net += net_val
-
-    # 抓取期貨每日行情，計算小台 / 微台全市場未平倉量
     daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_raw_rows = request_json(daily_url)
-    daily_rows, daily_used_date = filter_rows_by_target_date(daily_raw_rows, target_ymd)
-    print(f"📌 期貨全市場未平倉資料日期: {daily_used_date}")
+    daily_rows, latest_daily_date = get_exact_date_rows(daily_raw_rows or [], target_ymd)
 
-    mtx_total_oi = 0
-    tmf_total_oi = 0
-    seen_mtx_keys = set()
-    seen_tmf_keys = set()
+    if not has_inst_today or not daily_rows:
+        print(f"⚠️ 期貨全市場尚無 {target_ymd} 資料（API 最新為 {latest_daily_date}），保留既有小台/微台散戶比 {fb_mtx}% / {fb_tmf}%")
+        return f_oi, fb_mtx, fb_tmf
+
+    mtx_sample = None
+    tmf_sample = None
+    mtx_month_map = {}
+    tmf_month_map = {}
 
     for r in daily_rows:
         session = str(r.get("TradingSession") or r.get("交易時段") or "").strip()
@@ -248,45 +256,57 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
 
         contract = str(r.get("Contract") or r.get("契約") or r.get("ContractCode") or "").strip()
         month = str(r.get("ContractMonth") or r.get("到期月份(週別)") or r.get("DeliveryMonth") or "").strip()
-        oi_val = int(clean_num(r.get("OpenInterest") or r.get("未沖銷契約量") or r.get("未平倉量")))
 
-        if contract == "MTX" or "小型臺指" in contract or "小型台指" in contract:
-            dedup_key = (contract, month, session)
-            if dedup_key not in seen_mtx_keys:
-                seen_mtx_keys.add(dedup_key)
-                mtx_total_oi += oi_val
-        elif contract == "TMF" or "微型臺指" in contract or "微型台指" in contract:
-            dedup_key = (contract, month, session)
-            if dedup_key not in seen_tmf_keys:
-                seen_tmf_keys.add(dedup_key)
-                tmf_total_oi += oi_val
+        oi_raw = None
+        for k, v in r.items():
+            if any(w in str(k) for w in ["未沖銷契約量", "未平倉量", "OpenInterest"]):
+                oi_raw = v
+                break
+        oi_val = int(clean_num(oi_raw))
 
-    mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else 0.0
-    tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else 0.0
+        if is_mtx_contract(contract):
+            if mtx_sample is None:
+                mtx_sample = r
+            if month not in mtx_month_map or oi_val > mtx_month_map[month]:
+                mtx_month_map[month] = oi_val
+        elif is_tmf_contract(contract):
+            if tmf_sample is None:
+                tmf_sample = r
+            if month not in tmf_month_map or oi_val > tmf_month_map[month]:
+                tmf_month_map[month] = oi_val
+
+    print("🔍 MTX 範例列:", mtx_sample)
+    print("🔍 TMF 範例列:", tmf_sample)
+
+    mtx_total_oi = sum(mtx_month_map.values())
+    tmf_total_oi = sum(tmf_month_map.values())
+
+    mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else fb_mtx
+    tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else fb_tmf
 
     print(
-        f"🎯 [Step 2] 小台散戶比: {mtx_retail}% (法人淨={mtx_inst_net}, 全市場OI={mtx_total_oi}) | "
+        f"🎯 小台散戶比: {mtx_retail}% (法人淨={mtx_inst_net}, 全市場OI={mtx_total_oi}) | "
         f"微台散戶比: {tmf_retail}% (法人淨={tmf_inst_net}, 全市場OI={tmf_total_oi})"
     )
-
     return f_oi, mtx_retail, tmf_retail
 
 
-def get_taifex_pc_ratio(trading_date: str) -> float:
+def get_taifex_pc_ratio(trading_date: str, fallback_pc: float) -> float:
     target_ymd = normalize_ymd(trading_date)
     url = f"{TAIFEX_OPENAPI_HOST}/v1/PutCallRatio"
     rows = request_json(url)
-    if not rows:
-        raise ValueError("TAIFEX PutCallRatio 回傳為空")
+    matched_rows, latest_pc_date = get_exact_date_rows(rows or [], target_ymd)
+    if not matched_rows:
+        print(f"⚠️ P/C 比尚無 {target_ymd} 資料（API 最新為 {latest_pc_date}），保留既有 {fallback_pc}%")
+        return fallback_pc
 
-    matched_rows, _ = filter_rows_by_target_date(rows, target_ymd)
     latest = matched_rows[-1]
     for k, v in latest.items():
         if any(w in str(k) for w in ["比率", "Ratio", "PutCall", "P/C"]):
             val = clean_num(v)
             if val > 0:
                 return round(val, 2)
-    return 0.0
+    return fallback_pc
 
 
 def get_tsm_adr() -> tuple[float, float]:
@@ -312,6 +332,8 @@ def load_history() -> list[dict]:
 
 
 def save_history(history: list[dict]) -> None:
+    if DATA_FILE.exists():
+        BACKUP_FILE.write_text(DATA_FILE.read_text(encoding="utf-8"), encoding="utf-8")
     temp_file = DATA_FILE.with_suffix(".json.tmp")
     with temp_file.open("w", encoding="utf-8") as f:
         json.dump(history, f, ensure_ascii=False, indent=2)
@@ -333,31 +355,34 @@ def get_stock_data() -> None:
 
     prev_record = existing_by_date.get(trading_date) or {}
 
-    foreign = trust = dealer = 0.0
+    foreign = prev_record.get("foreign", 0.0)
+    trust = prev_record.get("trust", 0.0)
+    dealer = prev_record.get("dealer", 0.0)
     try:
         foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
         print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
     except Exception as exc:
-        print(f"⚠️ 2. 三大法人抓取值略過：{exc}")
+        print(f"⚠️ 2. 三大法人尚未公布，保留既有值：{exc}")
 
-    margin = 0.0
+    margin = prev_record.get("margin", 0.0)
     try:
         margin = get_twse_margin(trading_date)
         print(f"3. 融資餘額：{margin}億")
     except Exception as exc:
-        print(f"⚠️ 3. 融資餘額抓取值略過：{exc}")
+        print(f"⚠️ 3. 融資餘額尚未更新，保留既有值：{exc}")
 
-    usd = 0.0
+    usd = prev_record.get("usd", 0.0)
     try:
         usd = get_usd_twd()
         print(f"4. 美元台幣：{usd}")
     except Exception as exc:
         print(f"⚠️ 4. 美元台幣抓取值略過：{exc}")
 
-    f_oi = 0
-    mtx_retail = tmf_retail = 0.0
+    f_oi = int(prev_record.get("f_oi", 0) or 0)
+    mtx_retail = float(prev_record.get("mtx_retail", 0.0) or 0.0)
+    tmf_retail = float(prev_record.get("tmf_retail", 0.0) or 0.0)
     try:
-        f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions(trading_date)
+        f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions(trading_date, (f_oi, mtx_retail, tmf_retail))
         print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
     except Exception as exc:
         print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
@@ -366,14 +391,15 @@ def get_stock_data() -> None:
     top10 = prev_record.get("top10", 0)
     print(f"6. 五大/十大（保留既有/手動）：{top5} / {top10}")
 
-    pc_ratio = 0.0
+    pc_ratio = float(prev_record.get("pc_ratio", 0.0) or 0.0)
     try:
-        pc_ratio = get_taifex_pc_ratio(trading_date)
+        pc_ratio = get_taifex_pc_ratio(trading_date, pc_ratio)
         print(f"7. P/C比：{pc_ratio}%")
     except Exception as exc:
         print(f"⚠️ 7. P/C比抓取值略過：{exc}")
 
-    tsm_adr = tsm_chg = 0.0
+    tsm_adr = prev_record.get("tsm_adr", 0.0)
+    tsm_chg = prev_record.get("tsm_chg", 0.0)
     try:
         tsm_adr, tsm_chg = get_tsm_adr()
         print(f"9. 台積電ADR：{tsm_adr} ({tsm_chg})")
