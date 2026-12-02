@@ -152,7 +152,6 @@ def get_usd_twd() -> float:
 
 
 def extract_open_interest_net(row: dict) -> int:
-    """精準萃取外資／法人期貨未平倉淨口數。"""
     priority_keys = [
         "OpenInterest(Net)",
         "多空淨額未平倉口數",
@@ -189,16 +188,9 @@ def filter_rows_by_target_date(rows: list[dict], target_ymd: str) -> tuple[list[
     return [r for d_norm, r in dated_rows if d_norm == latest_date], latest_date
 
 
-def get_foreign_tx_oi(trading_date: str) -> int:
-    """專門抓取外資臺股期貨（TX）未平倉淨口數，並印出實際使用的資料日期。"""
-    target_ymd = normalize_ymd(trading_date)
-    url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
-    raw_rows = request_json(url)
-    if not raw_rows:
-        raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
-
+def get_foreign_tx_oi(raw_rows: list[dict], target_ymd: str) -> int:
     rows, used_date = filter_rows_by_target_date(raw_rows, target_ymd)
-    print(f"📌 外資期未平倉來源日期: {used_date}（目標交易日: {target_ymd}）")
+    print(f"📌 外資期未平倉使用日期: {used_date}（目標交易日: {target_ymd}）")
 
     for r in rows:
         code = str(r.get("ContractCode") or r.get("契約") or "").strip()
@@ -206,8 +198,9 @@ def get_foreign_tx_oi(trading_date: str) -> int:
         is_tx = (code == "TX" or "臺股期貨" in code or "台股期貨" in code)
         is_foreign = ("外資" in item or "Foreign" in item)
         if is_tx and is_foreign:
+            oi_fields = {k: v for k, v in r.items() if "OpenInterest" in str(k) or "未平倉" in str(k) or "Net" in str(k)}
             f_oi = extract_open_interest_net(r)
-            print(f"🎯 外資 TX 未平倉淨口數: {f_oi}")
+            print(f"🎯 外資 TX 原始欄位: Date={r.get('Date')}, Contract={code}, Item={item}, OI相關={oi_fields} -> 採用={f_oi}")
             return f_oi
 
     raise ValueError(f"找不到外資 TX 未平倉資料（日期: {used_date}）")
@@ -215,10 +208,12 @@ def get_foreign_tx_oi(trading_date: str) -> int:
 
 def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
     target_ymd = normalize_ymd(trading_date)
-    f_oi = get_foreign_tx_oi(trading_date)
-
     url = f"{TAIFEX_OPENAPI_HOST}/v1/MarketDataOfMajorInstitutionalTradersDetailsOfFuturesContractsBytheDate"
     raw_rows = request_json(url)
+    if not raw_rows:
+        raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
+
+    f_oi = get_foreign_tx_oi(raw_rows, target_ymd)
     rows, _ = filter_rows_by_target_date(raw_rows, target_ymd)
 
     mtx_inst_net = tmf_inst_net = 0
@@ -305,90 +300,4 @@ def get_stock_data() -> None:
     existing_by_date = {item.get("date"): item for item in history if item.get("date")}
 
     trading_date, index_value, volume = get_twse_index_and_volume()
-    print(f"1. 大盤量價：{trading_date}, 指數={index_value}, 量={volume}億")
-
-    if index_value <= 0:
-        raise ValueError("大盤指數為 0，中止寫入以保護既有資料")
-
-    prev_record = existing_by_date.get(trading_date) or {}
-
-    foreign = trust = dealer = 0.0
-    try:
-        foreign, trust, dealer = get_twse_institutional_amounts(trading_date)
-        print(f"2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
-    except Exception as exc:
-        print(f"⚠️ 2. 三大法人抓取值略過：{exc}")
-
-    margin = 0.0
-    try:
-        margin = get_twse_margin(trading_date)
-        print(f"3. 融資餘額：{margin}億")
-    except Exception as exc:
-        print(f"⚠️ 3. 融資餘額抓取值略過：{exc}")
-
-    usd = 0.0
-    try:
-        usd = get_usd_twd()
-        print(f"4. 美元台幣：{usd}")
-    except Exception as exc:
-        print(f"⚠️ 4. 美元台幣抓取值略過：{exc}")
-
-    f_oi = 0
-    mtx_retail = tmf_retail = 0.0
-    try:
-        f_oi, mtx_retail, tmf_retail = get_taifex_futures_positions(trading_date)
-        print(f"5. 期貨籌碼：外資={f_oi}, 小台散戶={mtx_retail}%, 微台散戶={tmf_retail}%")
-    except Exception as exc:
-        print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
-
-    top5 = prev_record.get("top5", 0)
-    top10 = prev_record.get("top10", 0)
-    print(f"6. 五大/十大（保留既有/手動）：{top5} / {top10}")
-
-    pc_ratio = 0.0
-    try:
-        pc_ratio = get_taifex_pc_ratio(trading_date)
-        print(f"7. P/C比：{pc_ratio}%")
-    except Exception as exc:
-        print(f"⚠️ 7. P/C比抓取值略過：{exc}")
-
-    tsm_adr = tsm_chg = 0.0
-    try:
-        tsm_adr, tsm_chg = get_tsm_adr()
-        print(f"9. 台積電ADR：{tsm_adr} ({tsm_chg})")
-    except Exception as exc:
-        print(f"⚠️ 9. 台積電ADR抓取值略過：{exc}")
-
-    record = {
-        "date": trading_date,
-        "update_time": now_tw.strftime("%Y-%m-%d %H:%M"),
-        "index": index_value,
-        "vol": volume,
-        "margin": margin,
-        "usd": usd,
-        "foreign": foreign,
-        "trust": trust,
-        "dealer": dealer,
-        "f_oi": f_oi,
-        "top5": top5,
-        "top10": top10,
-        "pc_ratio": pc_ratio,
-        "f_opt": prev_record.get("f_opt", 0.0),
-        "mtx_retail": mtx_retail,
-        "tmf_retail": tmf_retail,
-        "tsm_adr": tsm_adr,
-        "tsm_chg": tsm_chg,
-    }
-
-    history = [item for item in history if item.get("date") != trading_date]
-    history.insert(0, record)
-    save_history(history)
-    print(f"✅ 更新完成：{trading_date}；共累積 {len(history)} 筆歷史紀錄")
-
-
-if __name__ == "__main__":
-    try:
-        get_stock_data()
-    except Exception as exc:
-        print(f"❌ 更新失敗：{exc}", file=sys.stderr)
-        raise
+    print(f"1. 大盤
