@@ -3,7 +3,6 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from bs4 import BeautifulSoup
 import requests
 
 TW_TZ = timezone(timedelta(hours=8))
@@ -53,13 +52,7 @@ def request_json(url: str, params: dict = None, retries: int = 4, delay: float =
                 raise ValueError(
                     f"回應內容為空 (HTTP {resp.status_code}, Content-Type={resp.headers.get('Content-Type')})"
                 )
-            try:
-                return resp.json()
-            except ValueError as json_err:
-                snippet = raw_text.strip()[:120].replace("\n", " ")
-                raise ValueError(
-                    f"非合法 JSON (HTTP {resp.status_code}, len={len(raw_text)}, 片段='{snippet}'): {json_err}"
-                )
+            return resp.json()
         except Exception as exc:
             last_err = exc
             print(f"⚠️ 第 {attempt}/{retries} 次連線失敗 ({url}): {exc}")
@@ -203,8 +196,7 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
         raise ValueError("TAIFEX 三大法人期貨未平倉 OpenAPI 回傳為空")
 
     rows, used_date = filter_rows_by_target_date(raw_rows, target_ymd)
-    if used_date != target_ymd:
-        print(f"⚠️ 三大法人期貨尚無 {target_ymd}，使用 {used_date}")
+    print(f"🔍 三大法人期貨使用日期: {used_date} (目標: {target_ymd})")
 
     f_oi = 0
     mtx_inst_net = 0
@@ -231,8 +223,7 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
     daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_raw_rows = request_json(daily_url)
     daily_rows, daily_used_date = filter_rows_by_target_date(daily_raw_rows, target_ymd)
-    if daily_used_date != target_ymd:
-        print(f"⚠️ 期貨每日行情尚無 {target_ymd}，使用 {daily_used_date}")
+    print(f"🔍 期貨每日行情使用日期: {daily_used_date} (目標: {target_ymd})")
 
     mtx_total_oi = tmf_total_oi = 0
     for r in daily_rows:
@@ -253,64 +244,16 @@ def get_taifex_futures_positions(trading_date: str) -> tuple[int, float, float]:
     return f_oi, mtx_retail, tmf_retail
 
 
-def get_taifex_top_traders(trading_date: str) -> tuple[int, int]:
-    """
-    嘗試期交所大額交易人查詢頁 GET/POST；若網頁結構改版或尚未公布則印出提示並回傳 0, 0，
-    方便後續於儀表板「手動補登 / 微調數據」填入玩股網或財經M平方數值。
-    """
-    url = "https://www.taifex.com.tw/cht/3/largeTraderFutQry"
-    query_date = trading_date.replace("-", "/")
-    headers = {
-        "Referer": url,
-        "Origin": "https://www.taifex.com.tw",
-        "Content-Type": "application/x-www-form-urlencoded",
-    }
-
-    SESSION.get(url, timeout=20)
-    payload = {
-        "queryStartDate": query_date,
-        "queryEndDate": query_date,
-        "commodityId": "TXF",
-    }
-    resp = SESSION.post(url, data=payload, headers=headers, timeout=30)
-    resp.raise_for_status()
-    resp.encoding = "utf-8"
-
-    soup = BeautifulSoup(resp.text, "html.parser")
-    for tr in soup.select("table tr"):
-        cells = [td.get_text(" ", strip=True) for td in tr.select("th, td")]
-        joined = " ".join(cells)
-        if ("臺股期貨" in joined or "台股期貨" in joined) and ("所有契約" not in joined and "全部" not in joined):
-            nums = []
-            for cell in cells:
-                cleaned = cell.replace(",", "").replace("%", "").strip()
-                if cleaned.isdigit() and len(cleaned) == 6 and cleaned.startswith("20"):
-                    continue
-                try:
-                    nums.append(float(cleaned))
-                except ValueError:
-                    continue
-            if len(nums) >= 8:
-                top5 = int(round(nums[0] - nums[2]))
-                top10 = int(round(nums[4] - nums[6]))
-                if top5 != 0 or top10 != 0:
-                    return top5, top10
-
-    print(f"⚠️ ({trading_date}) 大額交易人自動抓取無有效資料，維持 0（可於網頁手動補登）")
-    return 0, 0
-
-
-def get_taifex_pc_ratio() -> float:
+def get_taifex_pc_ratio(trading_date: str) -> float:
+    target_ymd = normalize_ymd(trading_date)
     url = f"{TAIFEX_OPENAPI_HOST}/v1/PutCallRatio"
     rows = request_json(url)
     if not rows:
         raise ValueError("TAIFEX PutCallRatio 回傳為空")
 
-    sorted_rows = sorted(
-        rows,
-        key=lambda x: str(x.get("Date") or x.get("日期") or x.get("交易日期") or ""),
-    )
-    latest = sorted_rows[-1]
+    matched_rows, used_date = filter_rows_by_target_date(rows, target_ymd)
+    print(f"🔍 P/C比使用日期: {used_date} (目標: {target_ymd})")
+    latest = matched_rows[-1]
     for k, v in latest.items():
         if any(w in str(k) for w in ["比率", "Ratio", "PutCall", "P/C"]):
             val = clean_num(v)
@@ -353,12 +296,15 @@ def get_stock_data() -> None:
     print(f"開始更新台股盤後資料：{now_tw:%Y-%m-%d %H:%M:%S} (台灣時間)")
 
     history = load_history()
+    existing_by_date = {item.get("date"): item for item in history if item.get("date")}
 
     trading_date, index_value, volume = get_twse_index_and_volume()
     print(f"1. 大盤量價：{trading_date}, 指數={index_value}, 量={volume}億")
 
     if index_value <= 0:
         raise ValueError("大盤指數為 0，中止寫入以保護既有資料")
+
+    prev_record = existing_by_date.get(trading_date) or {}
 
     foreign = trust = dealer = 0.0
     try:
@@ -389,16 +335,14 @@ def get_stock_data() -> None:
     except Exception as exc:
         print(f"⚠️ 5. 期貨籌碼抓取值略過：{exc}")
 
-    top5 = top10 = 0
-    try:
-        top5, top10 = get_taifex_top_traders(trading_date)
-        print(f"6. 五大/十大：{top5} / {top10}")
-    except Exception as exc:
-        print(f"⚠️ 6. 五大/十大抓取值略過：{exc}")
+    # 五大/十大保留既有手動補登或預設 0
+    top5 = prev_record.get("top5", 0)
+    top10 = prev_record.get("top10", 0)
+    print(f"6. 五大/十大（保留既有/手動）：{top5} / {top10}")
 
     pc_ratio = 0.0
     try:
-        pc_ratio = get_taifex_pc_ratio()
+        pc_ratio = get_taifex_pc_ratio(trading_date)
         print(f"7. P/C比：{pc_ratio}%")
     except Exception as exc:
         print(f"⚠️ 7. P/C比抓取值略過：{exc}")
@@ -424,7 +368,7 @@ def get_stock_data() -> None:
         "top5": top5,
         "top10": top10,
         "pc_ratio": pc_ratio,
-        "f_opt": 0.0,
+        "f_opt": prev_record.get("f_opt", 0.0),
         "mtx_retail": mtx_retail,
         "tmf_retail": tmf_retail,
         "tsm_adr": tsm_adr,
