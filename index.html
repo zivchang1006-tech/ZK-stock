@@ -162,8 +162,9 @@
 
   async function loadFromJson() {
     const badge = document.getElementById('lastUpdateBadge');
+    badge.innerText = '正在重新讀取 data.json...';
     try {
-      const res = await fetch('./data.json?t=' + Date.now());
+      const res = await fetch('./data.json?t=' + Date.now(), { cache: 'no-store' });
       if (!res.ok) throw new Error('找不到 data.json');
       const data = await res.json();
       records = data.map(function(d) {
@@ -176,7 +177,7 @@
       });
       const firstItem = records.at(0);
       if (firstItem && firstItem.update_time) {
-        badge.innerText = '自動抓取更新時間：' + firstItem.update_time;
+        badge.innerText = '自動抓取更新時間：' + firstItem.update_time + '（已重新載入）';
       } else {
         badge.innerText = '已載入 ' + records.length + ' 筆自動抓取數據';
       }
@@ -202,11 +203,9 @@
       items.push({ name: name, status: status, pts: pts, desc: desc });
     };
 
-    // 現貨量
     if (curr.vol < 8000) add('現貨量', 'green', -1, curr.vol + '億 (<8000億)');
     else add('現貨量', 'red', 1, curr.vol + '億 (>=8000億)');
 
-    // 1. 融資餘額：比前一天增加亮綠燈(-1)，減少亮紅燈(+1)
     if (prev && prev.margin > 0) {
       if (curr.margin > prev.margin) {
         add('融資餘額', 'green', -1, '較前日增加 (+' + (curr.margin - prev.margin).toFixed(2) + '億)');
@@ -219,7 +218,6 @@
       add('融資餘額', 'neutral', 0, '無前日資料可比');
     }
 
-    // 2. 美元台幣：31.8~40 亮綠燈(-1)，26~31.8 亮紅燈(+1)
     const usdVal = Number(curr.usd || 0);
     if (usdVal >= 31.8 && usdVal <= 40) {
       add('美元台幣', 'green', -1, usdVal + ' (區間 31.8~40 綠燈)');
@@ -229,7 +227,6 @@
       add('美元台幣', 'neutral', 0, usdVal + ' (未落入設定區間)');
     }
 
-    // 三大法人現貨
     const instList = [
       { label: '外資現貨', val: curr.foreign },
       { label: '投信現貨', val: curr.trust },
@@ -241,7 +238,6 @@
       else add(item.label, 'neutral', 0, '買賣持平 / 未公布');
     });
 
-    // 3. 外資期未平倉：比昨天增加空單(數值變小)亮綠燈(-1)，減少空單(數值變大)亮紅燈(+1)
     if (prev) {
       if (curr.f_oi < prev.f_oi) {
         add('外資期未平倉', 'green', -1, '空單增加 (' + prev.f_oi + ' → ' + curr.f_oi + ')');
@@ -254,7 +250,6 @@
       add('外資期未平倉', 'neutral', 0, '無前日資料可比');
     }
 
-    // 五大 / 十大淨額
     const topList = [
       { label: '五大淨額', val: curr.top5 },
       { label: '十大淨額', val: curr.top10 }
@@ -265,17 +260,14 @@
       else add(item.label, 'neutral', 0, '0 口 / 尚未抓取');
     });
 
-    // P/C 比
     if (curr.pc_ratio > 0 && curr.pc_ratio < 95) add('P/C比', 'green', -1, curr.pc_ratio + '% (<95%)');
     else if (curr.pc_ratio > 100) add('P/C比', 'red', 1, curr.pc_ratio + '% (>100%)');
     else add('P/C比', 'neutral', 0, curr.pc_ratio + '% (95%~100%中性或無資料)');
 
-    // 外資選擇權
     if (curr.f_opt > 0) add('外資選擇權', 'red', 1, curr.f_opt + ' 萬');
     else if (curr.f_opt < 0) add('外資選擇權', 'green', -1, curr.f_opt + ' 萬');
     else add('外資選擇權', 'neutral', 0, '0 萬');
 
-    // 小台 / 微台散戶比
     const retailList = [
       { label: '小台散戶比', val: curr.mtx_retail },
       { label: '微台散戶比', val: curr.tmf_retail }
@@ -286,7 +278,6 @@
       else add(item.label, 'neutral', 0, '0%');
     });
 
-    // 台積電 ADR
     if (curr.tsm_pct > 0) add('台積電ADR', 'red', 1, '上漲 +' + curr.tsm_pct + '% (股價 ' + curr.tsm_adr + ')');
     else if (curr.tsm_pct < 0) add('台積電ADR', 'green', -1, '下跌 ' + curr.tsm_pct + '% (股價 ' + curr.tsm_adr + ')');
     else add('台積電ADR', 'neutral', 0, '平盤 0% (股價 ' + curr.tsm_adr + ')');
