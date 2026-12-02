@@ -2,8 +2,11 @@ name: Update TW Stock Data
 
 on:
   schedule:
-    # 台灣時間 UTC+8，UTC 09:30 = 台灣時間 週一至週五 17:30
+    # 台灣時間 UTC+8
+    # 17:30 (UTC 09:30) 週一至週五：抓台股盤後資料
     - cron: '30 9 * * 1-5'
+    # 23:00 (UTC 15:00) 週二至週六：更新美股盤前/收盤後台積電 ADR 參考資料
+    - cron: '0 15 * * 2-6'
   workflow_dispatch:
 
 permissions:
@@ -22,7 +25,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install requests beautifulsoup4
+        run: pip install requests
 
       - name: Run bot.py
         run: python bot.py
