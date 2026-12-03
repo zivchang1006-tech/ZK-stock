@@ -1,4 +1,5 @@
 import json
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -204,9 +205,15 @@ def is_tx_contract(val: str) -> bool:
     return (s in ("TX", "臺股期貨", "台股期貨") or ("股期貨" in s)) and not is_mtx_contract(s) and not is_tmf_contract(s)
 
 
+def is_regular_month(month_str: str) -> bool:
+    """只保留標準月份代碼（如 202612），排除週別（含 W 或長度不符）。"""
+    m = re.sub(r"\s+", "", str(month_str))
+    return bool(re.fullmatch(r"\d{6}", m))
+
+
 def get_taifex_futures_positions(trading_date: str, fallback_tuple: tuple[int, float, float]) -> tuple[int, float, float]:
     """
-    若期交所尚未更新到目標交易日，則保留原本既有數值，不以其他日期錯誤覆蓋。
+    僅在期交所資料日期與目標交易日完全一致時才更新；若未更新則保留原值，避免跨日錯置與洗掉歷史資料。
     """
     fb_oi, fb_mtx, fb_tmf = fallback_tuple
     target_ymd = normalize_ymd(trading_date)
@@ -216,36 +223,33 @@ def get_taifex_futures_positions(trading_date: str, fallback_tuple: tuple[int, f
     rows, latest_inst_date = get_exact_date_rows(raw_rows or [], target_ymd)
 
     if not rows:
-        print(f"⚠️ 期貨三大法人尚無 {target_ymd} 資料（API 最新為 {latest_inst_date}），保留既有外資未平倉 {fb_oi}")
-        f_oi = fb_oi
-        mtx_inst_net = tmf_inst_net = 0
-        has_inst_today = False
-    else:
-        has_inst_today = True
-        f_oi = fb_oi
-        mtx_inst_net = tmf_inst_net = 0
-        for r in rows:
-            code = str(r.get("ContractCode") or r.get("契約") or r.get("契約名稱") or "").strip()
-            item = str(r.get("Item") or r.get("身分別") or "").strip()
-            net_val = extract_open_interest_net(r)
+        print(f"⚠️ 期貨三大法人尚無 {target_ymd} 資料（API 最新為 {latest_inst_date}），保留原值 {fb_oi}")
+        return fb_oi, fb_mtx, fb_tmf
 
-            if is_tx_contract(code) and ("外資" in item or "Foreign" in item):
-                f_oi = net_val
-            if is_mtx_contract(code):
-                mtx_inst_net += net_val
-            elif is_tmf_contract(code):
-                tmf_inst_net += net_val
+    f_oi = fb_oi
+    mtx_inst_net = 0
+    tmf_inst_net = 0
+
+    for r in rows:
+        code = str(r.get("ContractCode") or r.get("契約") or r.get("契約名稱") or "").strip()
+        item = str(r.get("Item") or r.get("身分別") or "").strip()
+        net_val = extract_open_interest_net(r)
+
+        if is_tx_contract(code) and ("外資" in item or "Foreign" in item):
+            f_oi = net_val
+        if is_mtx_contract(code):
+            mtx_inst_net += net_val
+        elif is_tmf_contract(code):
+            tmf_inst_net += net_val
 
     daily_url = f"{TAIFEX_OPENAPI_HOST}/v1/DailyMarketReportFut"
     daily_raw_rows = request_json(daily_url)
     daily_rows, latest_daily_date = get_exact_date_rows(daily_raw_rows or [], target_ymd)
 
-    if not has_inst_today or not daily_rows:
-        print(f"⚠️ 期貨全市場尚無 {target_ymd} 資料（API 最新為 {latest_daily_date}），保留既有小台/微台散戶比 {fb_mtx}% / {fb_tmf}%")
+    if not daily_rows:
+        print(f"⚠️ 期貨全市場尚無 {target_ymd} 資料（API 最新為 {latest_daily_date}），保留原散戶比 {fb_mtx}% / {fb_tmf}%")
         return f_oi, fb_mtx, fb_tmf
 
-    mtx_sample = None
-    tmf_sample = None
     mtx_month_map = {}
     tmf_month_map = {}
 
@@ -256,6 +260,8 @@ def get_taifex_futures_positions(trading_date: str, fallback_tuple: tuple[int, f
 
         contract = str(r.get("Contract") or r.get("契約") or r.get("ContractCode") or "").strip()
         month = str(r.get("ContractMonth") or r.get("到期月份(週別)") or r.get("DeliveryMonth") or "").strip()
+        if not is_regular_month(month):
+            continue
 
         oi_raw = None
         for k, v in r.items():
@@ -265,28 +271,30 @@ def get_taifex_futures_positions(trading_date: str, fallback_tuple: tuple[int, f
         oi_val = int(clean_num(oi_raw))
 
         if is_mtx_contract(contract):
-            if mtx_sample is None:
-                mtx_sample = r
             if month not in mtx_month_map or oi_val > mtx_month_map[month]:
                 mtx_month_map[month] = oi_val
         elif is_tmf_contract(contract):
-            if tmf_sample is None:
-                tmf_sample = r
             if month not in tmf_month_map or oi_val > tmf_month_map[month]:
                 tmf_month_map[month] = oi_val
-
-    print("🔍 MTX 範例列:", mtx_sample)
-    print("🔍 TMF 範例列:", tmf_sample)
 
     mtx_total_oi = sum(mtx_month_map.values())
     tmf_total_oi = sum(tmf_month_map.values())
 
-    mtx_retail = round((-mtx_inst_net / mtx_total_oi) * 100, 2) if mtx_total_oi > 0 else fb_mtx
-    tmf_retail = round((-tmf_inst_net / tmf_total_oi) * 100, 2) if tmf_total_oi > 0 else fb_tmf
+    mtx_retail = fb_mtx
+    if mtx_total_oi > 1000:
+        calc_mtx = round((-mtx_inst_net / mtx_total_oi) * 100, 2)
+        if -200.0 <= calc_mtx <= 200.0:
+            mtx_retail = calc_mtx
+
+    tmf_retail = fb_tmf
+    if tmf_total_oi > 1000:
+        calc_tmf = round((-tmf_inst_net / tmf_total_oi) * 100, 2)
+        if -200.0 <= calc_tmf <= 200.0:
+            tmf_retail = calc_tmf
 
     print(
-        f"🎯 小台散戶比: {mtx_retail}% (法人淨={mtx_inst_net}, 全市場OI={mtx_total_oi}) | "
-        f"微台散戶比: {tmf_retail}% (法人淨={tmf_inst_net}, 全市場OI={tmf_total_oi})"
+        f"🎯 期貨計算: 外資OI={f_oi} | 小台散戶={mtx_retail}% (淨={mtx_inst_net}, OI={mtx_total_oi}) | "
+        f"微台散戶={tmf_retail}% (淨={tmf_inst_net}, OI={tmf_total_oi})"
     )
     return f_oi, mtx_retail, tmf_retail
 
@@ -406,7 +414,7 @@ def get_stock_data() -> None:
     except Exception as exc:
         print(f"⚠️ 9. 台積電ADR抓取值略過：{exc}")
 
-    record = {
+    updated_record = {
         "date": trading_date,
         "update_time": now_tw.strftime("%Y-%m-%d %H:%M"),
         "index": index_value,
@@ -427,10 +435,12 @@ def get_stock_data() -> None:
         "tsm_chg": tsm_chg,
     }
 
-    history = [item for item in history if item.get("date") != trading_date]
-    history.insert(0, record)
-    save_history(history)
-    print(f"✅ 更新完成：{trading_date}；共累積 {len(history)} 筆歷史紀錄")
+    # 僅更新 trading_date 對應的那一筆，其餘歷史日期完整保留
+    merged_map = {item.get("date"): item for item in history if item.get("date")}
+    merged_map[trading_date] = updated_record
+    new_history = sorted(merged_map.values(), key=lambda x: str(x.get("date", "")), reverse=True)
+    save_history(new_history)
+    print(f"✅ 更新完成：{trading_date}；共累積 {len(new_history)} 筆歷史紀錄")
 
 
 if __name__ == "__main__":
