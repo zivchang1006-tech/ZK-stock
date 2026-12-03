@@ -68,7 +68,7 @@
     <div>
       <h1>台股盤後籌碼與多空評分儀表板</h1>
       <div class="subtitle">
-        <span><i class="dot dot-red"></i>紅燈偏多 (+1分) ／ <i class="dot dot-green"></i>綠燈偏空 (-1分)</span>
+        <span><i class="dot dot-red"></i>紅燈偏多 (+1分) ／ <i class="dot dot-green"></i>綠燈偏空 (-2分)</span>
         <span>｜ 點擊「最終分數」可檢視 14 項指標明細</span>
         <span id="lastUpdateBadge" class="update-badge">讀取自動抓取資料中...</span>
       </div>
@@ -203,12 +203,14 @@
       items.push({ name: name, status: status, pts: pts, desc: desc });
     };
 
-    if (curr.vol < 8000) add('現貨量', 'green', -1, curr.vol + '億 (<8000億)');
+    // 現貨量：<8000 綠燈 -2，否則紅燈 +1
+    if (curr.vol < 8000) add('現貨量', 'green', -2, curr.vol + '億 (<8000億)');
     else add('現貨量', 'red', 1, curr.vol + '億 (>=8000億)');
 
+    // 融資餘額：增加綠燈 -2，減少紅燈 +1
     if (prev && prev.margin > 0) {
       if (curr.margin > prev.margin) {
-        add('融資餘額', 'green', -1, '較前日增加 (+' + (curr.margin - prev.margin).toFixed(2) + '億)');
+        add('融資餘額', 'green', -2, '較前日增加 (+' + (curr.margin - prev.margin).toFixed(2) + '億)');
       } else if (curr.margin < prev.margin) {
         add('融資餘額', 'red', 1, '較前日減少 (' + (curr.margin - prev.margin).toFixed(2) + '億)');
       } else {
@@ -218,15 +220,17 @@
       add('融資餘額', 'neutral', 0, '無前日資料可比');
     }
 
+    // 美元台幣
     const usdVal = Number(curr.usd || 0);
     if (usdVal >= 31.8 && usdVal <= 40) {
-      add('美元台幣', 'green', -1, usdVal + ' (區間 31.8~40 綠燈)');
+      add('美元台幣', 'green', -2, usdVal + ' (區間 31.8~40 綠燈)');
     } else if (usdVal >= 26 && usdVal < 31.8) {
       add('美元台幣', 'red', 1, usdVal + ' (區間 26~31.8 紅燈)');
     } else {
       add('美元台幣', 'neutral', 0, usdVal + ' (未落入設定區間)');
     }
 
+    // 三大法人現貨：買超紅燈 +1，賣超綠燈 -2
     const instList = [
       { label: '外資現貨', val: curr.foreign },
       { label: '投信現貨', val: curr.trust },
@@ -234,13 +238,14 @@
     ];
     instList.forEach(function(item) {
       if (item.val > 0) add(item.label, 'red', 1, '買超 ' + item.val + ' 億');
-      else if (item.val < 0) add(item.label, 'green', -1, '賣超 ' + item.val + ' 億');
+      else if (item.val < 0) add(item.label, 'green', -2, '賣超 ' + item.val + ' 億');
       else add(item.label, 'neutral', 0, '買賣持平 / 未公布');
     });
 
+    // 外資期未平倉：空單增加綠燈 -2，空單減少紅燈 +1
     if (prev) {
       if (curr.f_oi < prev.f_oi) {
-        add('外資期未平倉', 'green', -1, '空單增加 (' + prev.f_oi + ' → ' + curr.f_oi + ')');
+        add('外資期未平倉', 'green', -2, '空單增加 (' + prev.f_oi + ' → ' + curr.f_oi + ')');
       } else if (curr.f_oi > prev.f_oi) {
         add('外資期未平倉', 'red', 1, '空單減少 (' + prev.f_oi + ' → ' + curr.f_oi + ')');
       } else {
@@ -250,43 +255,51 @@
       add('外資期未平倉', 'neutral', 0, '無前日資料可比');
     }
 
+    // 五大 / 十大：淨多單紅燈 +1，淨空單綠燈 -2
     const topList = [
       { label: '五大淨額', val: curr.top5 },
       { label: '十大淨額', val: curr.top10 }
     ];
     topList.forEach(function(item) {
       if (item.val > 0) add(item.label, 'red', 1, '淨多單 ' + item.val + ' 口');
-      else if (item.val < 0) add(item.label, 'green', -1, '淨空單 ' + item.val + ' 口');
+      else if (item.val < 0) add(item.label, 'green', -2, '淨空單 ' + item.val + ' 口');
       else add(item.label, 'neutral', 0, '0 口 / 手動補登');
     });
 
-    if (curr.pc_ratio > 0 && curr.pc_ratio < 95) add('P/C比', 'green', -1, curr.pc_ratio + '% (<95%)');
+    // P/C 比
+    if (curr.pc_ratio > 0 && curr.pc_ratio < 95) add('P/C比', 'green', -2, curr.pc_ratio + '% (<95%)');
     else if (curr.pc_ratio > 100) add('P/C比', 'red', 1, curr.pc_ratio + '% (>100%)');
     else add('P/C比', 'neutral', 0, curr.pc_ratio + '% (95%~100%中性或無資料)');
 
+    // 外資選擇權
     if (curr.f_opt > 0) add('外資選擇權', 'red', 1, curr.f_opt + ' 萬');
-    else if (curr.f_opt < 0) add('外資選擇權', 'green', -1, curr.f_opt + ' 萬');
+    else if (curr.f_opt < 0) add('外資選擇權', 'green', -2, curr.f_opt + ' 萬');
     else add('外資選擇權', 'neutral', 0, '0 萬');
 
+    // 小台 / 微台散戶比：散戶做多綠燈 -2，做空紅燈 +1
     const retailList = [
       { label: '小台散戶比', val: curr.mtx_retail },
       { label: '微台散戶比', val: curr.tmf_retail }
     ];
     retailList.forEach(function(item) {
-      if (item.val > 0) add(item.label, 'green', -1, '散戶做多 ' + item.val + '%');
+      if (item.val > 0) add(item.label, 'green', -2, '散戶做多 ' + item.val + '%');
       else if (item.val < 0) add(item.label, 'red', 1, '散戶做空 ' + item.val + '%');
       else add(item.label, 'neutral', 0, '0%');
     });
 
+    // 台積電 ADR
     if (curr.tsm_pct > 0) add('台積電ADR', 'red', 1, '上漲 +' + curr.tsm_pct + '% (股價 ' + curr.tsm_adr + ')');
-    else if (curr.tsm_pct < 0) add('台積電ADR', 'green', -1, '下跌 ' + curr.tsm_pct + '% (股價 ' + curr.tsm_adr + ')');
+    else if (curr.tsm_pct < 0) add('台積電ADR', 'green', -2, '下跌 ' + curr.tsm_pct + '% (股價 ' + curr.tsm_adr + ')');
     else add('台積電ADR', 'neutral', 0, '平盤 0% (股價 ' + curr.tsm_adr + ')');
 
-    let trend = { text: '震盪整理', cls: 'badge-flat' };
+    // 趨勢判定：-1～1 盤整；≥2 溫和偏多；≥4 強勢偏多；≤-2 溫和偏空；≤-4 強勢偏空
+    let trend = { text: '盤整', cls: 'badge-flat' };
     if (score >= 4) trend = { text: '強勢偏多', cls: 'badge-strong-up' };
-    else if (score >= 1) trend = { text: '溫和偏多', cls: 'badge-up' };
+    else if (score >= 2) trend = { text: '溫和偏多', cls: 'badge-up' };
     else if (score <= -4) trend = { text: '強勢偏空', cls: 'badge-strong-down' };
-    else if (score <= -1) trend = { text: '溫和偏空', cls: 'badge-down' };
+    else if (score <= -2) trend = { text: '溫和偏空', cls: 'badge-down' };
+    // else: -1～1 → 盤整
+
     return { score: score, trend: trend, items: items };
   }
 
