@@ -1,5 +1,25 @@
 [
   {
+    "date": "2026-12-09",
+    "update_time": "2026-12-09 17:16",
+    "index": 38633.29,
+    "vol": 5561.5,
+    "margin": 0.0,
+    "usd": 33.012,
+    "foreign": -357.31,
+    "trust": 19.92,
+    "dealer": -17.56,
+    "f_oi": 0,
+    "top5": 0,
+    "top10": 0,
+    "pc_ratio": 0.0,
+    "f_opt": 0.0,
+    "mtx_retail": 0.0,
+    "tmf_retail": 0.0,
+    "tsm_adr": 337.64,
+    "tsm_chg": -3.16
+  },
+  {
     "date": "2026-12-08",
     "update_time": "2026-12-09 09:13",
     "index": 38976.81,
