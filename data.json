@@ -1,13 +1,13 @@
 [
   {
     "date": "2026-12-09",
-    "update_time": "2026-12-09 17:16",
+    "update_time": "2026-12-10 08:16",
     "index": 38633.29,
-    "vol": 5561.5,
-    "margin": 0.0,
-    "usd": 33.012,
+    "vol": 5667.3,
+    "margin": 4292.0,
+    "usd": 32.998,
     "foreign": -357.31,
-    "trust": 19.92,
+    "trust": 21.49,
     "dealer": -17.56,
     "f_oi": 0,
     "top5": 0,
@@ -16,8 +16,8 @@
     "f_opt": 0.0,
     "mtx_retail": 0.0,
     "tmf_retail": 0.0,
-    "tsm_adr": 337.64,
-    "tsm_chg": -3.16
+    "tsm_adr": 341.43,
+    "tsm_chg": 3.79
   },
   {
     "date": "2026-12-08",
