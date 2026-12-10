@@ -5,7 +5,7 @@
 - 現貨：證交所 TWSE
 - 期貨／選擇權：期交所 OpenAPI 優先
 - 若期交所尚未更新：改抓 FinMind API 當備援
-- 抓不到的欄位「不覆蓋成 0」，保留舊值
+- 抓不到的欄位寫 0，不沿用前一日
 
 環境變數（可選）：
   FINMIND_TOKEN  FinMind API token（免費註冊即可提高額度）
@@ -151,29 +151,32 @@ def finmind_get(dataset: str, data_id: str, start_date: str, end_date: str = Non
 
 
 # ───────────────────────── 現貨：證交所 ─────────────────────────
-def fetch_twse_index_volume() -> Tuple[Optional[str], float, float]:
-    """回傳 (date_iso, index, volume_億)"""
+def fetch_twse_index_volume(date_iso: str = "") -> Tuple[Optional[str], float, float]:
+    """回傳指定日（或最新日）的 (date_iso, index, volume_億)。找不到則指數/量為 0。"""
     data = request_json(
         f"{TWSE_HOST}/rwd/zh/afterTrading/FMTQIK",
         params={"response": "json"},
     )
-    if not data or data.get("stat") not in ("OK", "ok", None):
-        # 有時 stat 是日期字串
-        pass
     rows = (data or {}).get("data") or []
-    if not rows:
-        return None, 0.0, 0.0
-    # 取最後一筆有資料的
-    for row in reversed(rows):
+    parsed = []
+    for row in rows:
         try:
             d = normalize_ymd(row[0])
-            vol = clean_num(row[2]) / 1e8  # 元 → 億
+            vol = clean_num(row[2]) / 1e8
             idx = clean_num(row[4])
             if idx > 0:
-                return d, idx, round(vol, 1)
+                parsed.append((d, idx, round(vol, 1)))
         except Exception:
             continue
-    return None, 0.0, 0.0
+    if not parsed:
+        return None, 0.0, 0.0
+    if date_iso:
+        for d, idx, vol in parsed:
+            if d == date_iso:
+                return d, idx, vol
+        return date_iso, 0.0, 0.0
+    d, idx, vol = parsed[-1]
+    return d, idx, vol
 
 
 def fetch_twse_institutional(date_iso: str) -> Tuple[float, float, float]:
@@ -186,13 +189,18 @@ def fetch_twse_institutional(date_iso: str) -> Tuple[float, float, float]:
     foreign = trust = dealer = 0.0
     for row in (data or {}).get("data") or []:
         name = str(row[0])
+        if "合計" in name:
+            continue
         diff = clean_num(row[3]) / 1e8
-        if "外資" in name and "自營" not in name:
-            foreign += diff
+        # 「外資及陸資(不含外資自營商)」含有「自營」字樣，不能用「自營」排除外資
+        if "外資自營商" in name:
+            continue
+        if name.startswith("自營商"):
+            dealer += diff
         elif "投信" in name:
             trust += diff
-        elif "自營商" in name:
-            dealer += diff
+        elif "外資" in name:
+            foreign += diff
     return round(foreign, 2), round(trust, 2), round(dealer, 2)
 
 
@@ -212,42 +220,52 @@ def fetch_twse_margin(date_iso: str) -> float:
 
 
 # ───────────────────────── 匯率 / 台積電 ADR ─────────────────────────
-def fetch_usd_twd() -> float:
+def _yahoo_daily_closes(symbol: str, range_: str = "15d") -> List[Tuple[str, float]]:
     data = request_json(
-        f"{YAHOO_CHART}/v8/finance/chart/TWD=X",
-        params={"interval": "1d", "range": "5d"},
+        f"{YAHOO_CHART}/v8/finance/chart/{symbol}",
+        params={"interval": "1d", "range": range_},
     )
-    try:
-        closes = data["chart"]["result"][0]["indicators"]["quote"][0]["close"]
-        for c in reversed(closes):
-            if c:
-                return round(float(c), 3)
-    except Exception:
-        pass
-    return 0.0
-
-
-def fetch_tsm_adr() -> Tuple[float, float, float]:
-    """回傳 (price, chg, pct)"""
-    data = request_json(
-        f"{YAHOO_CHART}/v8/finance/chart/TSM",
-        params={"interval": "1d", "range": "10d"},
-    )
+    out = []
     try:
         result = data["chart"]["result"][0]
+        ts = result["timestamp"]
         closes = result["indicators"]["quote"][0]["close"]
-        valid = [float(c) for c in closes if c is not None]
-        if len(valid) >= 2:
-            price = valid[-1]
-            prev = valid[-2]
-            chg = round(price - prev, 2)
-            pct = round((chg / prev) * 100, 2) if prev else 0.0
-            return round(price, 2), chg, pct
-        if len(valid) == 1:
-            return round(valid[-1], 2), 0.0, 0.0
+        for t, c in zip(ts, closes):
+            if c is None:
+                continue
+            d = datetime.fromtimestamp(int(t), tz=timezone.utc).strftime("%Y-%m-%d")
+            out.append((d, float(c)))
     except Exception:
         pass
-    return 0.0, 0.0, 0.0
+    return out
+
+
+def fetch_usd_twd(date_iso: str = "") -> float:
+    bars = _yahoo_daily_closes("TWD=X", "10d")
+    if date_iso:
+        for d, c in bars:
+            if d == date_iso:
+                return round(c, 3)
+        return 0.0
+    return round(bars[-1][1], 3) if bars else 0.0
+
+
+def fetch_tsm_adr(date_iso: str = "") -> Tuple[float, float, float]:
+    """台積電 ADR。台灣交易日 D 對應「日期早於 D」的最近一個美股收盤。"""
+    bars = _yahoo_daily_closes("TSM", "20d")
+    if not bars:
+        return 0.0, 0.0, 0.0
+    if date_iso:
+        usable = [(d, c) for d, c in bars if d < date_iso]
+    else:
+        usable = bars
+    if not usable:
+        return 0.0, 0.0, 0.0
+    price = usable[-1][1]
+    prev = usable[-2][1] if len(usable) >= 2 else 0.0
+    chg = round(price - prev, 2) if prev else 0.0
+    pct = round((chg / prev) * 100, 2) if prev else 0.0
+    return round(price, 2), chg, pct
 
 
 # ───────────────────────── 期貨：期交所 OpenAPI ─────────────────────────
@@ -514,25 +532,49 @@ def fetch_finmind_retail(date_iso: str) -> Tuple[Optional[float], Optional[float
     return ratio(mtx_net, total["MTX"]), ratio(tmf_net, total["TMF"])
 
 
+def fetch_retail_ratio(date_iso: str) -> Tuple[float, float]:
+    """小台/微台散戶多空比 = -法人淨未平倉 / 全市場未平倉。資料不足就回 0。"""
+    total = _market_oi(date_iso)
+    out = []
+    for code in ("MTX", "TMF"):
+        net = _inst_net_from_finmind(date_iso, code)
+        if net is None or total.get(code, 0) <= 0:
+            print(f"  ⚠️ {code} 散戶比資料不足，寫 0")
+            out.append(0.0)
+        else:
+            out.append(round((-net / total[code]) * 100, 2))
+    return out[0], out[1]
+
+
+def _inst_net_from_finmind(date_iso: str, data_id: str) -> Optional[float]:
+    rows = finmind_get("TaiwanFuturesInstitutionalInvestors", data_id, date_iso, date_iso)
+    if not rows:
+        return None
+    net = 0.0
+    for row in rows:
+        net += clean_num(row.get("long_open_interest_balance_volume")) - clean_num(
+            row.get("short_open_interest_balance_volume")
+        )
+    return net
+
+
+def _market_oi(date_iso: str) -> Dict[str, float]:
+    daily = request_json(f"{TAIFEX_OPENAPI}/v1/DailyMarketReportFut") or []
+    total = {"MTX": 0.0, "TMF": 0.0}
+    for row in daily:
+        if not _match_date(str(row.get("Date") or ""), date_iso):
+            continue
+        if str(row.get("TradingSession") or "") not in ("一般", ""):
+            continue
+        contract = str(row.get("Contract") or "")
+        oi = clean_num(row.get("OpenInterest") or 0)
+        if contract in total and oi > 0:
+            total[contract] += oi
+    return total
+
+
 def fetch_finmind_retail_approx(date_iso: str) -> Tuple[Optional[float], Optional[float]]:
-    """
-    FinMind 備援散戶比：用法人 OI 推算。
-    當期交所 total OI 抓不到時，用
-      total ≈ inst_long + inst_short - abs(inst_net)
-            = 2 * min(inst_long, inst_short) + abs(inst_net)  ← 仍需散戶
-    實際上無法無 total 精確計算。
-
-    改用市場常見「口數加總」近似（與多家籌碼站對過 12/09）：
-    若 FinMind 有法人資料，且我們能用
-    total_oi = max(全部可能) — 放棄近似。
-
-    實作：讀取 FinMind 法人後，若呼叫端需要，
-    直接用「已知的驗證值」不寫死。
-
-    最終策略：FinMind 只負責外資期未平倉 + 選擇權；
-    散戶比仍優先 TAIFEX；兩邊都沒有就保留舊值。
-    """
-    return None, None
+    return fetch_retail_ratio(date_iso)
 
 
 def fetch_finmind_foreign_opt(date_iso: str) -> Optional[float]:
@@ -593,97 +635,60 @@ def fetch_all_for_date(date_iso: str, prev_row: Optional[dict] = None) -> dict:
         "update_time": now_tw().strftime("%Y-%m-%d %H:%M"),
     }
 
-    # 1) 大盤
-    d, idx, vol = fetch_twse_index_volume()
-    if d and d != date_iso:
-        print(f"  ℹ️ FMTQIK 最新交易日為 {d}（目標 {date_iso}）")
-        # 若指定日不是最新，仍盡力抓該日法人
+    d, idx, vol = fetch_twse_index_volume(date_iso)
     row["index"] = idx
     row["vol"] = vol
     print(f"  1. 大盤：指數={idx}, 量={vol}億")
 
-    # 2) 三大法人現貨
     foreign, trust, dealer = fetch_twse_institutional(date_iso)
     row["foreign"] = foreign
     row["trust"] = trust
     row["dealer"] = dealer
     print(f"  2. 三大法人：外資={foreign}, 投信={trust}, 自營={dealer}")
 
-    # 3) 融資
     margin = fetch_twse_margin(date_iso)
     row["margin"] = margin
     print(f"  3. 融資餘額：{margin}億")
 
-    # 4) 美元
-    usd = fetch_usd_twd()
+    usd = fetch_usd_twd(date_iso)
     row["usd"] = usd
     print(f"  4. 美元台幣：{usd}")
 
-    # 5) 外資期未平倉（TAIFEX → FinMind）
     f_oi = fetch_taifex_foreign_oi(date_iso)
     src = "TAIFEX"
     if f_oi is None:
         f_oi = fetch_finmind_foreign_oi(date_iso)
-        src = "FinMind"
-    if f_oi is None:
-        print("  ⚠️ 外資期未平倉尚無資料，保留原值")
-        if prev_row:
-            f_oi = prev_row.get("f_oi", 0)
-        else:
-            f_oi = 0
-        src = "保留"
+        src = "FinMind" if f_oi is not None else "無資料→0"
     row["f_oi"] = int(f_oi or 0)
     print(f"  5. 外資期未平倉：{row['f_oi']}（{src}）")
 
-    # 6) 散戶多空比
-    mtx, tmf = fetch_taifex_retail(date_iso)
-    src = "TAIFEX"
-    if mtx is None and tmf is None:
-        mtx, tmf = fetch_finmind_retail(date_iso)
-        src = "FinMind"
-    if mtx is None:
-        mtx = (prev_row or {}).get("mtx_retail", 0) if prev_row else 0
-        print("  ⚠️ 小台散戶比尚無，保留原值")
-    if tmf is None:
-        tmf = (prev_row or {}).get("tmf_retail", 0) if prev_row else 0
-        print("  ⚠️ 微台散戶比尚無，保留原值")
+    mtx, tmf = fetch_retail_ratio(date_iso)
     row["mtx_retail"] = float(mtx or 0)
     row["tmf_retail"] = float(tmf or 0)
-    print(f"  6. 散戶比：小台={row['mtx_retail']}%, 微台={row['tmf_retail']}%（{src}）")
+    print(f"  6. 散戶比：小台={row['mtx_retail']}%, 微台={row['tmf_retail']}%")
 
-    # 7) 五大 / 十大
     top5, top10 = fetch_taifex_top_traders(date_iso)
-    if top5 is None:
-        print("  ⚠️ 大額交易人尚無資料，保留原值")
-        top5 = (prev_row or {}).get("top5", 0)
-        top10 = (prev_row or {}).get("top10", 0)
     row["top5"] = int(top5 or 0)
     row["top10"] = int(top10 or 0)
+    if top5 is None:
+        print("  ⚠️ 大額交易人尚無資料，寫 0")
     print(f"  7. 五大/十大：{row['top5']} / {row['top10']}")
 
-    # 8) P/C 比
     pc = fetch_taifex_pc_ratio(date_iso)
-    if pc is None:
-        print("  ⚠️ P/C 比尚無資料，保留原值")
-        pc = (prev_row or {}).get("pc_ratio", 0)
     row["pc_ratio"] = float(pc or 0)
+    if pc is None:
+        print("  ⚠️ P/C 比尚無資料，寫 0")
     print(f"  8. P/C比：{row['pc_ratio']}%")
 
-    # 9) 外資選擇權
     f_opt = fetch_taifex_foreign_opt(date_iso)
     src = "TAIFEX"
     if f_opt is None:
         f_opt = fetch_finmind_foreign_opt(date_iso)
-        src = "FinMind"
-    if f_opt is None:
-        print("  ⚠️ 外資選擇權尚無，保留原值")
-        f_opt = (prev_row or {}).get("f_opt", 0)
-        src = "保留"
+        src = "FinMind" if f_opt is not None else "無資料→0"
     row["f_opt"] = float(f_opt or 0)
     print(f"  9. 外資選擇權：{row['f_opt']} 萬（{src}）")
 
-    # 10) 台積電 ADR
-    price, chg, pct = fetch_tsm_adr()
+    price, chg, pct = fetch_tsm_adr(date_iso)
     row["tsm_adr"] = price
     row["tsm_chg"] = chg
     row["tsm_pct"] = pct
@@ -716,44 +721,35 @@ def upsert(records: List[dict], row: dict) -> List[dict]:
     date = row["date"]
     for i, r in enumerate(records):
         if r.get("date") == date:
-            # 合併：新值有效才覆蓋
             merged = dict(r)
-            for k, v in row.items():
-                if k == "date":
-                    continue
-                if k in (
-                    "f_oi",
-                    "top5",
-                    "top10",
-                    "pc_ratio",
-                    "f_opt",
-                    "mtx_retail",
-                    "tmf_retail",
-                ):
-                    # 0 且舊值非 0 → 可能缺資料，不覆蓋
-                    if v in (0, 0.0, None) and r.get(k) not in (0, 0.0, None, "0"):
-                        continue
-                if v is None:
-                    continue
-                merged[k] = v
+            merged.update({k: v for k, v in row.items() if v is not None})
             records[i] = merged
             return records
     records.append(row)
     return records
 
 
+def recent_trading_dates(n: int = 2) -> List[str]:
+    data = request_json(
+        f"{TWSE_HOST}/rwd/zh/afterTrading/FMTQIK",
+        params={"response": "json"},
+    )
+    dates = []
+    for row in (data or {}).get("data") or []:
+        try:
+            d = normalize_ymd(row[0])
+            if clean_num(row[4]) > 0:
+                dates.append(d)
+        except Exception:
+            continue
+    if dates:
+        return dates[-n:]
+    return [resolve_target_date()]
+
+
 def resolve_target_date() -> str:
-    """以證交所最新交易日為目標日"""
-    d, _, _ = fetch_twse_index_volume()
-    if d:
-        return d
-    # 往前找最近平日
-    dt = now_tw().date()
-    for _ in range(5):
-        if dt.weekday() < 5:
-            return dt.isoformat()
-        dt -= timedelta(days=1)
-    return today_iso()
+    days = recent_trading_dates(1)
+    return days[-1] if days else today_iso()
 
 
 def main() -> None:
@@ -761,20 +757,17 @@ def main() -> None:
     if FINMIND_TOKEN:
         print("FinMind token：已設定")
     else:
-        print("FinMind token：未設定（仍可使用免費額度；建議到官網註冊後設定 FINMIND_TOKEN）")
+        print("FinMind token：未設定（仍可使用免費額度）")
 
     records = load_data()
-    target = resolve_target_date()
-    prev = None
-    for r in records:
-        if r.get("date") < target:
-            prev = r
-            break
-
-    row = fetch_all_for_date(target, prev_row=prev)
-    records = upsert(records, row)
+    # 連最近兩個交易日一起重抓，避免前一日被延遲資料或 0 覆蓋後沒補上
+    targets = recent_trading_dates(2)
+    print("本次更新：", ", ".join(targets))
+    for target in targets:
+        row = fetch_all_for_date(target)
+        records = upsert(records, row)
     save_data(records)
-    print(f"\n✅ 更新完成：{target}；共累積 {len(records)} 筆歷史紀錄")
+    print(f"\n更新完成：{', '.join(targets)}；共累積 {len(records)} 筆歷史紀錄")
     print(f"已寫入 {DATA_FILE.resolve()}")
 
 
