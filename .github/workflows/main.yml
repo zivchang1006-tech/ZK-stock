@@ -4,9 +4,9 @@ on:
   schedule:
     # 台灣時間 16:30（UTC 08:30）週一到五
     - cron: '30 8 * * 1-5'
-    # 台灣時間 20:00（UTC 12:00）再補跑一次，避免期交所／FinMind 延遲
+    # 台灣時間 20:00（UTC 12:00）再補跑一次
     - cron: '0 12 * * 1-5'
-  workflow_dispatch:  # 可在 GitHub 網頁手動按 Run workflow
+  workflow_dispatch:
 
 jobs:
   update:
@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 15
 
     permissions:
-      contents: write  # 允許 commit / push data.json
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -24,7 +24,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-          cache: 'pip'
 
       - name: Install dependencies
         run: |
